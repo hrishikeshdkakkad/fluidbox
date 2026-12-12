@@ -12,7 +12,7 @@ Day-two procedures: [`docs/hosted/gcp-operations.md`](../../../docs/hosted/gcp-o
 
 | # | stack | identity | what it owns |
 |---|-------|----------|--------------|
-| 0 | `bootstrap` | project **Owner**, once | API enablement, the remote-state bucket, the Workload Identity Federation pool, the two CI service accounts, the billing budget |
+| 0 | `bootstrap` | project **Owner**, once | API enablement, the private state and plan buckets, the Workload Identity Federation pool, the two CI service accounts, the billing budget |
 | 1 | `platform` | `fbx-deployer` | VPC + Cloud NAT, GKE (zonal, legacy datapath — see `cilium_mode`), node pools, Cloud SQL, Artifact Registry, Cloud KMS, Secret Manager, the archive bucket, observability |
 | 2 | `app` | `fbx-deployer` | self-managed Cilium (`cilium_mode = upstream`), PriorityClasses, the External Secrets operator, the release namespace |
 | 3 | the chart | `fbx-deployer` | `helm upgrade --install` — **not** Terraform (see below) |
@@ -31,7 +31,7 @@ everything *around* the release; the release itself is driven by
 
 ## First run (the documented CLI bootstrap)
 
-Only step 0 needs a human. Everything after it runs from CI.
+Complete the initial setup as an operator. Subsequent deployments are manual GitHub Actions runs.
 
 ```
 gcloud auth login hrishikeshkakkad@fluidzero.ai --update-adc
@@ -79,16 +79,28 @@ terraform output -raw github_actions_variables
 | `GKE_LOCATION` | `us-central1-c` (the **zone** — this is a zonal cluster) |
 | `CONTROL_PLANE_HOST` | `api.platform.fluidzero.ai` |
 | `DASHBOARD_HOST` | `platform.fluidzero.ai` |
-| `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOYER_SA`, `GCP_PLANNER_SA`, `GCP_TF_STATE_BUCKET` | from the output above |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOYER_SA`, `GCP_PLANNER_SA`, `GCP_TF_STATE_BUCKET`, `GCP_TF_PLAN_BUCKET` | from the output above |
 
 Repository **secrets** (only Vercel needs any): `VERCEL_TOKEN`,
 `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
 
-Create a GitHub Environment named **`production`** with required reviewers. The
-deployer service account is reachable ONLY through it — the Workload Identity
-binding in `bootstrap/iam.tf` matches on `attribute.environment`, so the
-environment's protection rules sit *in the impersonation path* rather than
-beside it.
+Keep the deploy workflow disabled until bootstrap has created both buckets
+and restricted federation to manual runs of `deploy.yml` from `main`. For an
+existing installation, review and apply the bootstrap changes as the owner,
+confirm the old branch-only and repository-wide grants are gone, and update
+the repository variables before enabling the workflow.
+
+Create two GitHub environments with these exact names. Limit both to `main`
+and configure required reviewers before use.
+
+- **TerraformPlan** uses the planner identity to read state and create a
+  short-lived object in the private plan bucket.
+- **Production** uses the deployer identity for apply and deployment. Review
+  the private plan before approving infrastructure changes.
+
+Pull requests only run static checks. A merge never starts a deployment.
+See [the operations runbook](../../../docs/hosted/gcp-operations.md#deploying)
+for review and expiry behavior.
 
 ### Then, once:
 
@@ -122,7 +134,7 @@ terraform apply \
 # 4. DNS: point the control-plane host at the reserved GCLB address (Route 53).
 scripts/cloud/gcp-dns.sh
 
-# 5. First release. Every later one is automatic on push to main.
+# 5. First release. Subsequent releases require manual dispatch on main.
 helm upgrade --install fluidbox deploy/helm/fluidbox -n fluidbox --create-namespace \
   -f deploy/helm/fluidbox/values/gke.yaml \
   -f deploy/cloud/gcp/values/production.yaml \

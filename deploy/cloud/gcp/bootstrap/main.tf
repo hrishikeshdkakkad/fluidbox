@@ -88,3 +88,31 @@ resource "google_storage_bucket" "tfstate" {
 
   depends_on = [google_project_service.enabled]
 }
+
+# Plans have the same sensitivity as state, but a much shorter lifetime.
+# Keep them out of the state bucket's version history. Apply removes the
+# object after verification. The lifecycle rule covers abandoned approvals.
+resource "google_storage_bucket" "plans" {
+  name                        = "${var.project_id}-tfplans"
+  project                     = var.project_id
+  location                    = var.region
+  labels                      = var.labels
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
+  lifecycle_rule {
+    condition {
+      age = 1
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}

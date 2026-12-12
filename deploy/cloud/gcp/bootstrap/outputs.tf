@@ -24,7 +24,7 @@ output "deployer_service_account" {
 }
 
 output "planner_service_account" {
-  description = "Read-only identity for pull-request plans. Set as the repo variable GCP_PLANNER_SA."
+  description = "Manual plan identity. Set as the repo variable GCP_PLANNER_SA."
   value       = google_service_account.planner.email
 }
 
@@ -36,5 +36,6 @@ output "github_actions_variables" {
     "GCP_DEPLOYER_SA=${google_service_account.deployer.email}",
     "GCP_PLANNER_SA=${google_service_account.planner.email}",
     "GCP_TF_STATE_BUCKET=${google_storage_bucket.tfstate.name}",
+    "GCP_TF_PLAN_BUCKET=${google_storage_bucket.plans.name}",
   ])
 }

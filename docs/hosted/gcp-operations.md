@@ -13,28 +13,35 @@ gcloud container clusters get-credentials fluidbox \
 
 ## Deploying
 
-Push to `main`. `.github/workflows/deploy.yml` does the rest:
+Merging to `main` never deploys. Keep the workflow disabled while there is
+no infrastructure. Before enabling it, complete [bootstrap and environment
+protection](../../deploy/cloud/gcp/README.md). Select **Actions → deploy →
+Run workflow** on `main` only when a release is intended.
 
 ```
-changes ─▶ verify ─▶ plan ─▶ apply ─▶ images ─▶ deploy ─▶ smoke ─▶ vercel
-                       │                            │        │
-              destroy gate                   migration    rollback
-                                              gate         on failure
+verify → plan → apply if changed → images → deploy → smoke → browser → vercel
 ```
 
-Every arrow is a hard dependency: a failed job stops promotion. Three gates
-matter most:
+The selected SHA must have a successful push run of `ci.yml` and a passing
+`gate-proof` job. Pull requests receive only the static verification steps.
+Manual rollback bypasses plan, apply and image builds.
 
-1. **The destroy gate** (`plan`). If the Terraform plan contains any `delete`
-   action — a destroy, or a replace, which for Cloud SQL or GKE means data loss
-   — the job fails and prints the affected addresses. Re-run manually with
-   `allow_destroy=true` only after reading the plan and taking a backup.
-2. **The migration gate** (`deploy`). The chart's `pre-upgrade` hook runs the
-   NEW image with `FLUIDBOX_MIGRATE_ONLY=1`: it parses the config, applies
-   migrations, verifies the RLS posture, and exits. Helm waits for it, so a bad
-   migration **or a bad config** fails the release before any new pod rolls.
-3. **`--atomic`** (`deploy`). If any pod fails to become ready inside the
-   timeout, Helm restores the previous revision automatically.
+The planner sends a saved plan to the private bootstrap bucket. GitHub shows
+only aggregate counts. To review it, an authorized reviewer can inspect
+`gs://<GCP_TF_PLAN_BUCKET>/<commit SHA>-<run ID>-<attempt>.tfplan` privately
+with the matching Terraform version and providers. Treat the file and its
+rendering as secrets. Never paste either into a PR or job log. Approve
+**Production** only after checking the changes for that exact run.
+
+1. **Destroy gate**. A delete or replacement stops planning before upload.
+   Review a fresh plan privately and take a backup before considering a new
+   run with `allow_destroy=true`. Review that run's saved plan before approval.
+2. **Plan integrity**. Apply verifies the SHA-256 digest and rejects plans
+   aged 24 hours or more. It removes the object before applying the verified
+   local copy. Abandoned objects become eligible for deletion after one day.
+3. **Migration gate**. The chart's pre-upgrade job runs migrations and checks
+   the RLS posture before replacing application pods. Helm restores the
+   prior release on upgrade failure.
 
 ### `helm history` shows `pending-upgrade` while every pod is Ready {#pending-upgrade}
 
@@ -56,26 +63,12 @@ Making the CR Ready (add the missing secret version, wait out certificate
 provisioning) completes the upgrade immediately — rev 8 flipped to `deployed`
 within seconds of the OpenAI key landing.
 
-### A push run that ends `cancelled` with no failed job {#cancelled-run}
+### Interrupted or expired deployments {#cancelled-run}
 
-`main` was not deployed, and nothing failed. GitHub keeps at most ONE pending
-run per concurrency group and cancels the older pending run when a newer one
-arrives — `cancel-in-progress` only governs runs already executing. Until
-2026-08-26 every event of `deploy.yml`, pull-request plans included, shared the
-`deploy-production` group, so a PR event landing while the push run was still
-queued (release-please opens its own PR on every releasable merge) evicted the
-production deploy of that very merge. Run 32920435324 died that way.
-
-Plans now queue under `deploy-plan-pr-<n>` and only pushes to `main` share
-`deploy-production`. If a push run still shows `cancelled`:
-
-```
-gh run view <run-id> --json jobs --jq '.jobs[] | "\(.conclusion) \(.name)"'   # all skipped/cancelled, none failed?
-gh run rerun <run-id>                                                          # re-queue that exact commit
-```
-
-A rerun deploys the same SHA with the same digest-pinned images — it is not a
-new release, just the one that was owed.
+Inspect the status of the last run and reconcile any partial changes first.
+Start a full new deployment for a fresh plan. A partial rerun cannot reuse
+a previous attempt's plan. A no-change plan skips apply and still allows the
+application release to proceed.
 
 ### Manual deploy
 

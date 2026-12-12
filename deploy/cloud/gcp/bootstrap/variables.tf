@@ -27,7 +27,7 @@ variable "github_repository" {
 }
 
 variable "deploy_branch" {
-  description = "The only git ref whose workflow runs may impersonate the deployer. Production deploys come from main and nowhere else; pull-request runs get a plan-only identity (see iam.tf)."
+  description = "Only manual deploy.yml runs on this branch can use either CI cloud identity."
   type        = string
   default     = "main"
 }
@@ -46,6 +46,11 @@ variable "deploy_environment" {
   EOT
   type        = string
   default     = "Production"
+
+  validation {
+    condition     = lower(var.deploy_environment) != "terraformplan"
+    error_message = "Production and TerraformPlan must be separate GitHub environments."
+  }
 }
 
 variable "billing_account" {

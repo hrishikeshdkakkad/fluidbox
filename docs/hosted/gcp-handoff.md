@@ -90,9 +90,10 @@ personal one) and the browser-test drill account.
 
 ## 5. Operating it
 
-Push to `main`; `.github/workflows/deploy.yml` does the rest. Gates that stop
-promotion: a plan containing any destroy/replace, the pre-upgrade migration Job,
-`--atomic`, smoke, isolation and browser tests, with `helm rollback` on failure.
+Manually dispatch `.github/workflows/deploy.yml` on `main` after the
+[bootstrap and environment setup](../../deploy/cloud/gcp/README.md).
+The workflow checks CI for that revision, hands the plan through private
+storage and gates promotion on migration, smoke, isolation and browser tests.
 
 Rollback: `helm rollback fluidbox <REVISION> -n fluidbox`, or run the workflow
 manually with `rollback_to`. **A rollback reverts the application, never the
