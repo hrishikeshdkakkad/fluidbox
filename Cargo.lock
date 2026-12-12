@@ -1657,10 +1657,12 @@ name = "fluidbox-core"
 version = "0.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "chrono-tz",
  "cron",
  "fluidbox-obs",
+ "futures",
  "globset",
  "hex",
  "jsonschema",
@@ -1728,15 +1730,19 @@ name = "fluidbox-provider"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "async-trait",
  "bollard",
+ "bytes",
  "chrono",
  "fluidbox-core",
  "fluidbox-obs",
  "fluidbox-workspace",
  "futures",
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1748,7 +1754,9 @@ name = "fluidbox-provider-k8s"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "async-trait",
+ "bytes",
  "chrono",
  "fluidbox-core",
  "fluidbox-obs",

@@ -19,5 +19,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /src/target/release/workspaced /usr/local/bin/workspaced
 # Numeric non-root uid (kubelet cannot prove a named USER is non-root); matches
 # the Pod securityContext runAsUser default.
+RUN mkdir /collector && chown 10001:10001 /collector
 USER 10001:10001
 ENTRYPOINT ["workspaced"]

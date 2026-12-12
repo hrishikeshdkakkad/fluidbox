@@ -194,6 +194,10 @@ demo_up() {
     || die "demo Postgres failed to start" "Inspect: docker compose -p fluidbox-demo -f deploy/docker-compose.demo.yml logs postgres"
   ok "demo Postgres healthy on 127.0.0.1:$DB_PORT (volume fluidbox-demo-pgdata)"
 
+  local collector="${FLUIDBOX_COLLECTOR_IMAGE:-fluidbox-workspaced:dev}"
+  if ! docker image inspect "$collector" >/dev/null 2>&1; then
+    docker build -t "$collector" -f "$ROOT/deploy/workspaced.Dockerfile" "$ROOT" || die "collector build failed" "Run just collector-build"
+  fi
   if ! docker image inspect "$REPLAY_IMAGE" >/dev/null 2>&1; then
     warn "building the replay runner image ($REPLAY_IMAGE)"
     docker build -t "$REPLAY_IMAGE" -f "$ROOT/images/replay-runner/Dockerfile" "$ROOT/images" >/dev/null \

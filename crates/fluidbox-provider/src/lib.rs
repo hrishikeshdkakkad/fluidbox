@@ -27,7 +27,10 @@ use fluidbox_core::traits::{
     CollectContext, CollectedArtifact, CollectedArtifacts, ExecutionProvider, NetworkMode,
     ProviderError, SandboxHandle, SandboxSpec, SandboxStatus,
 };
-use fluidbox_workspace::collect::{collect_diff, CollectionOutcome, DiffCaps};
+mod worker;
+use fluidbox_core::traits::{OutputStream, Representation};
+use futures::StreamExt;
+use sha2::Digest;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -110,6 +113,9 @@ impl ExecutionProvider for DockerProvider {
             }
         }
 
+        if spec.workspace_host_dir.is_some() {
+            self.record_start(spec.session_id).await?;
+        }
         let name = format!("fluidbox-{}", spec.session_id);
         let net_name = format!("fluidbox-net-{}", spec.session_id);
 
@@ -244,34 +250,58 @@ impl ExecutionProvider for DockerProvider {
         }
     }
 
+    async fn output_stream(
+        &self,
+        handle: &SandboxHandle,
+        ctx: &CollectContext,
+        view: Representation,
+        skip: u64,
+    ) -> Result<OutputStream, ProviderError> {
+        self.verify_exit(handle, ctx.session_id).await?;
+        self.worker(
+            ctx.session_id,
+            view.command(),
+            skip,
+            ctx.base_commit.clone(),
+        )
+        .await
+    }
+
     async fn collect_artifacts(
         &self,
-        _handle: Option<&SandboxHandle>,
+        handle: Option<&SandboxHandle>,
         ctx: &CollectContext,
     ) -> Result<CollectedArtifacts, ProviderError> {
-        // Docker's transport is the host workspace dir; the collection engine
-        // (pristine baseline + scrubbed git) is shared with every provider.
-        // Runs in a blocking pool: git subprocess + fs I/O.
-        let root = fluidbox_workspace::session_workspace_root(&self.data_dir, ctx.session_id);
-        let base = ctx.base_commit.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            collect_diff(&root, base.as_deref(), &DiffCaps::default())
-        })
-        .await
-        .map_err(|e| ProviderError::Other(format!("collection task panicked: {e}")))?;
-
-        Ok(match outcome {
-            CollectionOutcome::Diff(d) => CollectedArtifacts::Collected(vec![CollectedArtifact {
-                kind: "diff".into(),
-                name: "changes.patch".into(),
-                content: d.patch,
-                content_type: "text/x-diff".into(),
-                truncated: d.truncated,
-                sha256: d.sha256,
-                bytes: d.bytes,
-            }]),
-            CollectionOutcome::Missing { reason } => CollectedArtifacts::Missing { reason },
-        })
+        let Some(handle) = handle else {
+            return Ok(CollectedArtifacts::Missing {
+                reason: "no_verified_runner".into(),
+            });
+        };
+        self.verify_exit(handle, ctx.session_id).await?;
+        let mut stream = self
+            .worker(ctx.session_id, "review", 0, ctx.base_commit.clone())
+            .await?;
+        let mut patch = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let b = chunk?;
+            if patch.len() + b.len() > fluidbox_workspace::DiffCaps::default().max_bytes {
+                return Err(map_err("oversize legacy diff"));
+            }
+            patch.extend_from_slice(&b);
+        }
+        let content = String::from_utf8(patch).map_err(|_| map_err("non-text diff"))?;
+        Ok(CollectedArtifacts::Collected(vec![CollectedArtifact {
+            kind: "diff".into(),
+            name: "changes.patch".into(),
+            content_type: "text/x-diff".into(),
+            truncated: false,
+            sha256: format!(
+                "sha256:{}",
+                hex::encode(sha2::Sha256::digest(content.as_bytes()))
+            ),
+            bytes: content.len() as u64,
+            content,
+        }]))
     }
 
     async fn terminate(&self, handle: &SandboxHandle) -> Result<(), ProviderError> {
@@ -310,6 +340,39 @@ impl ExecutionProvider for DockerProvider {
     }
 
     async fn list_managed(&self) -> Result<Vec<(Uuid, SandboxHandle)>, ProviderError> {
+        // Worker containers never masquerade as runners. A server crash
+        // drops the attach pipe. Remove abandoned workers once they exit.
+        let worker_opts = ListContainersOptionsBuilder::new()
+            .all(true)
+            .filters(&HashMap::from([
+                ("label".to_string(), vec!["fluidbox.collector".to_string()]),
+                (
+                    "status".to_string(),
+                    vec![
+                        "exited".to_string(),
+                        "dead".to_string(),
+                        "created".to_string(),
+                    ],
+                ),
+            ]))
+            .build();
+        for worker in self
+            .docker
+            .list_containers(Some(worker_opts))
+            .await
+            .map_err(map_err)?
+        {
+            if worker
+                .created
+                .is_none_or(|ts| chrono::Utc::now().timestamp() - ts < 600)
+            {
+                continue;
+            }
+            if let Some(id) = worker.id {
+                let opts = RemoveContainerOptionsBuilder::new().v(true).build();
+                let _ = self.docker.remove_container(&id, Some(opts)).await;
+            }
+        }
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert("label".to_string(), vec![format!("{MANAGED_LABEL}=1")]);
         let opts = ListContainersOptionsBuilder::new()

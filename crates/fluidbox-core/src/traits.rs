@@ -318,16 +318,41 @@ pub enum CollectedArtifacts {
     Missing { reason: String },
 }
 
+/// Credential-free worker stdout. Dropping the stream cancels the transfer.
+/// Providers yield an error unless the worker exited successfully.
+pub type OutputStream =
+    std::pin::Pin<Box<dyn futures::Stream<Item = Result<bytes::Bytes, ProviderError>> + Send>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Representation {
+    Snapshot,
+    Patch,
+}
+impl Representation {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Snapshot => "capture",
+            Self::Patch => "patch",
+        }
+    }
+}
+
 /// Where sandboxes physically run. Docker today; Kubernetes lands beside it
 /// (dual-provider permanence — Docker is never replaced).
 #[async_trait]
 pub trait ExecutionProvider: Send + Sync {
     async fn provision(&self, spec: &SandboxSpec) -> Result<SandboxHandle, ProviderError>;
     async fn state(&self, handle: &SandboxHandle) -> Result<SandboxStatus, ProviderError>;
-    /// Collect terminal artifacts (the diff) for a session — bounded in time
-    /// and size, NEVER executing git against agent-controlled `.git` state.
-    /// `handle` is None when the session never got a sandbox; providers with
-    /// control-plane-side transports (Docker's host dir) may still collect.
+    async fn output_stream(
+        &self,
+        _handle: &SandboxHandle,
+        _ctx: &CollectContext,
+        _view: Representation,
+        _skip: u64,
+    ) -> Result<OutputStream, ProviderError> {
+        Err(ProviderError::Other("workspace capture unsupported".into()))
+    }
+    /// Legacy text-only view. No handle means no verified source.
     async fn collect_artifacts(
         &self,
         handle: Option<&SandboxHandle>,

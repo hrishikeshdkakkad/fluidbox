@@ -224,7 +224,12 @@ pub fn build_pod(spec: &SandboxSpec, cfg: &K8sConfig) -> Value {
                 "image": cfg.collector_image,
                 "command": ["workspaced", "wait"],
                 "env": collector_env,
-                "securityContext": container_sc,
+                "securityContext": {
+                    "runAsNonRoot": true, "runAsUser": cfg.run_as_user,
+                    "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+                    "capabilities": {"drop":["ALL"]},
+                    "seccompProfile":{"type":"RuntimeDefault"}
+                },
                 "resources": {
                     "requests": { "cpu": "50m", "memory": "64Mi" },
                     "limits": { "cpu": "500m", "memory": "256Mi" },
