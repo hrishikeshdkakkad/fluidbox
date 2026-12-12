@@ -1,36 +1,8 @@
 name: deploy
 
-# Commit-to-production for the GCP deployment (project fluidbox-506603).
-#
-# Shape: PLAN on every pull request, APPLY + RELEASE on main. The two use
-# DIFFERENT Google identities - a pull-request plan runs as fbx-planner, which
-# holds roles/viewer and nothing else, so a hostile PR cannot change
-# infrastructure no matter what it puts in a .tf file. Only main, and only
-# through the protected `production` environment, can reach fbx-deployer.
-#
-# There is no long-lived cloud credential anywhere in this workflow: GitHub's
-# OIDC token is exchanged for a short-lived one through Workload Identity
-# Federation. Nothing to leak, nothing to rotate.
-
+# Pull requests only render and validate locally. Cloud access requires a
+# manual run on main and a matching environment claim in bootstrap/iam.tf.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "migrations/**"
-      - "images/**"
-      - "deploy/**"
-      - "policies/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "apps/web/**"
-      # The post-deploy GATES are part of the deploy surface. Leaving them out
-      # meant a change to a verification script merged to main WITHOUT ever
-      # being run against the deployment - the pipeline's own tests were the
-      # one thing it never tested.
-      - "scripts/cloud/**"
-      - "tests/browser/**"
-      - ".github/workflows/deploy.yml"
   pull_request:
     paths:
       - "deploy/cloud/gcp/**"
@@ -41,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       allow_destroy:
-        description: "Permit a plan that DESTROYS or REPLACES resources. Read the plan first."
+        description: "Permit a plan that DESTROYS or REPLACES resources. Review privately first."
         type: boolean
         default: false
       rollback_to:
@@ -49,79 +21,37 @@ on:
         type: string
         default: ""
 
-# One production deploy at a time, and NEVER cancel one in flight: a terraform
-# apply or a helm upgrade killed halfway leaves state that is harder to reason
-# about than simply waiting. This is the opposite of the ci.yml setting, which
-# cancels superseded PR runs on purpose.
-#
-# The group is EVENT-AWARE. A pull-request run only plans, but it used to sit
-# in the same group as production deploys - and GitHub keeps at most ONE
-# pending run per group, cancelling the older pending run when a newer one
-# arrives (cancel-in-progress only governs runs already executing). Opening a
-# PR seconds after a merge therefore cancelled the queued production deploy of
-# that merge, silently: main was never deployed and nothing failed. Plans now
-# queue per PR; only pushes to main share the production group.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('deploy-plan-pr-{0}', github.event.pull_request.number) || 'deploy-production' }}
+  group: ${{ github.event_name == 'pull_request' && format('deploy-verify-pr-{0}', github.event.pull_request.number) || 'deploy-production' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
-  id-token: write # Workload Identity Federation
 
 env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "0"
 
 jobs:
-  # ── What actually changed ──────────────────────────────────────────────────
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      infra: ${{ steps.f.outputs.infra }}
-      server: ${{ steps.f.outputs.server }}
-      workspaced: ${{ steps.f.outputs.workspaced }}
-      runners: ${{ steps.f.outputs.runners }}
-      chart: ${{ steps.f.outputs.chart }}
-      web: ${{ steps.f.outputs.web }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: f
-        name: classify changed paths
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            # A manual run deploys everything: the operator asked for a deploy,
-            # not for a diff-derived subset.
-            for k in infra server workspaced runners chart web; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            exit 0
-          fi
-          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
-          # A first push to a branch (or a force-push) reports an all-zero base.
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            BASE="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
-          fi
-          CHANGED="$(git diff --name-only "$BASE" "${{ github.sha }}" || true)"
-          echo "--- changed files ---"; echo "$CHANGED"
-          has() { grep -qE "$1" <<<"$CHANGED"; }
-          # The server image embeds the migrations directory at COMPILE time
-          # (sqlx::migrate! bakes it in), so a migration-only change MUST still
-          # rebuild the image or the new SQL never ships.
-          has '^(crates/|migrations/|Cargo\.(toml|lock)$|deploy/server\.Dockerfile)' && echo "server=true" >> "$GITHUB_OUTPUT" || echo "server=false" >> "$GITHUB_OUTPUT"
-          has '^(crates/(workspaced|fluidbox-workspace)/|deploy/workspaced\.Dockerfile)' && echo "workspaced=true" >> "$GITHUB_OUTPUT" || echo "workspaced=false" >> "$GITHUB_OUTPUT"
-          has '^images/' && echo "runners=true" >> "$GITHUB_OUTPUT" || echo "runners=false" >> "$GITHUB_OUTPUT"
-          has '^deploy/cloud/gcp/' && echo "infra=true" >> "$GITHUB_OUTPUT" || echo "infra=false" >> "$GITHUB_OUTPUT"
-          has '^(deploy/(helm|cloud/gcp/values)/|scripts/cloud/|tests/browser/)' && echo "chart=true" >> "$GITHUB_OUTPUT" || echo "chart=false" >> "$GITHUB_OUTPUT"
-          has '^apps/web/' && echo "web=true" >> "$GITHUB_OUTPUT" || echo "web=false" >> "$GITHUB_OUTPUT"
-
-  # ── Static gates: these run before anything reaches the cloud ─────────────
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v4
+      - name: require passing main CI and gate proof for this exact revision
+        if: github.event_name == 'workflow_dispatch' && inputs.rollback_to == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event push --commit "$GITHUB_SHA" --limit 1 \
+            --json databaseId,conclusion | jq -er '.[0] | select(.conclusion == "success") | .databaseId')
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json jobs |
+            jq -e 'any(.jobs[]; .name == "gate-proof" and .conclusion == "success")'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v4.2.3
       - name: helm lint + render assertions
@@ -134,7 +64,7 @@ jobs:
           helm template fluidbox deploy/helm/fluidbox \
             -f deploy/helm/fluidbox/values/gke.yaml \
             -f deploy/cloud/gcp/values/production.yaml > /dev/null
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.14.5
       - name: terraform fmt + validate (all stacks)
@@ -143,133 +73,84 @@ jobs:
           for d in deploy/cloud/gcp/bootstrap deploy/cloud/gcp/platform deploy/cloud/gcp/app; do
             echo "── $d"
             terraform -chdir="$d" fmt -check -recursive
-            terraform -chdir="$d" init -backend=false
+            terraform -chdir="$d" init -backend=false -lockfile=readonly
             terraform -chdir="$d" validate
           done
 
-  # ── Terraform plan ────────────────────────────────────────────────────────
   plan:
-    needs: [changes, verify]
-    # Pull requests plan only when they touch infrastructure. Pushes to main
-    # (and manual deploys) plan ALWAYS: a plan is idempotent and cheap, and
-    # "No changes" is a perfectly good answer. The path filter used to gate
-    # this too, which lost work in a way nothing reported - when the deploy of
-    # a commit was cancelled before its apply ran, the NEXT push's diff base
-    # had moved past that commit, its infrastructure change was classified as
-    # "no infra", and the apply it was owed never happened.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.infra == 'true'
-    runs-on: ubuntu-latest
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rollback_to == ''
+    environment: TerraformPlan
     outputs:
-      destructive: ${{ steps.inspect.outputs.destructive }}
-      # Resource changes in the REVIEWED plan, counted from its JSON. Apply
-      # gates on THIS - not on the path filter (which lost owed applies) and
-      # not on -detailed-exitcode: under setup-terraform's wrapper the captured
-      # exit code did not survive, a "Plan: 2 to add" run skipped its apply,
-      # and the JSON is the artifact the destroy gate already trusts.
-      changes: ${{ steps.inspect.outputs.changes }}
+      changed: ${{ steps.plan.outputs.changed }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      created: ${{ steps.plan.outputs.created }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_TF_STATE_BUCKET: ${{ vars.GCP_TF_STATE_BUCKET }}
+      GCP_TF_PLAN_BUCKET: ${{ vars.GCP_TF_PLAN_BUCKET }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          # PRs plan as the READ-ONLY identity. This is the control that makes
-          # "run terraform from a pull request" safe at all.
-          service_account: ${{ github.event_name == 'pull_request' && vars.GCP_PLANNER_SA || vars.GCP_DEPLOYER_SA }}
-      - uses: hashicorp/setup-terraform@v3
+          service_account: ${{ vars.GCP_PLANNER_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.14.5
-      - name: init
-        run: |
-          terraform -chdir=deploy/cloud/gcp/platform init \
-            -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}" \
-            -backend-config="prefix=platform"
-      - name: plan
-        id: plan
-        run: |
-          # -lock=false on pull requests: the planner identity holds
-          # objectViewer on the state bucket and cannot WRITE the .tflock
-          # object. Granting objectAdmin instead would let any pull request
-          # overwrite production state, which is a far worse trade.
-          LOCK=true
-          [ "${{ github.event_name }}" = "pull_request" ] && LOCK=false
-          terraform -chdir=deploy/cloud/gcp/platform plan \
-            -lock=$LOCK -out=tfplan -detailed-exitcode || rc=$?
-          echo "exit=${rc:-0}" >> "$GITHUB_OUTPUT"
-          [ "${rc:-0}" = "1" ] && exit 1 || true
-      - name: inspect plan for destructive actions
-        id: inspect
-        run: |
-          set -euo pipefail
-          terraform -chdir=deploy/cloud/gcp/platform show -json tfplan > plan.json
-          # delete = a destroy; delete+create (in either order) = a REPLACE,
-          # which for a Cloud SQL instance or a GKE cluster means data loss.
-          DESTRUCTIVE=$(jq '[.resource_changes[]?
-            | select(.change.actions | index("delete"))] | length' plan.json)
-          echo "destructive=$DESTRUCTIVE" >> "$GITHUB_OUTPUT"
-          CHANGES=$(jq '[.resource_changes[]?
-            | select(.change.actions != ["no-op"])] | length' plan.json)
-          echo "changes=$CHANGES" >> "$GITHUB_OUTPUT"
-          echo "plan: $CHANGES resource change(s), $DESTRUCTIVE destructive"
-          if [ "$DESTRUCTIVE" -gt 0 ]; then
-            echo "::warning::plan contains $DESTRUCTIVE destroy/replace action(s)"
-            jq -r '.resource_changes[]? | select(.change.actions | index("delete"))
-              | "  \(.change.actions|join("+"))  \(.address)"' plan.json
-          fi
-          {
-            echo "### Terraform plan"
-            echo '```'
-            terraform -chdir=deploy/cloud/gcp/platform show -no-color tfplan | tail -c 60000
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: refuse an unreviewed destructive plan
-        if: steps.inspect.outputs.destructive != '0' && inputs.allow_destroy != true
-        run: |
-          echo "This plan destroys or REPLACES ${{ steps.inspect.outputs.destructive }} resource(s)."
-          echo "Replacing a Cloud SQL instance or a GKE cluster destroys its data."
-          echo "Review the plan above, take a backup, then re-run this workflow"
-          echo "manually with allow_destroy=true."
-          exit 1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tfplan
-          # The plan file records the exact changes that were reviewed. Apply
-          # consumes THIS artifact rather than re-planning, so what is applied
-          # is what was seen.
-          path: deploy/cloud/gcp/platform/tfplan
-          retention-days: 5
+          terraform_wrapper: false
+      - id: plan
+        env:
+          ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+        run: bash scripts/cloud/gcp-plan.sh plan
 
   apply:
-    needs: [changes, plan]
-    # Apply whenever the REVIEWED plan has changes - on a push or a manual
-    # deploy, never on a pull request (the planner identity cannot write).
-    if: github.event_name != 'pull_request' && needs.plan.outputs.changes != '0' && inputs.rollback_to == ''
-    runs-on: ubuntu-latest
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
     environment: Production
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_TF_STATE_BUCKET: ${{ vars.GCP_TF_STATE_BUCKET }}
+      GCP_TF_PLAN_BUCKET: ${{ vars.GCP_TF_PLAN_BUCKET }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: hashicorp/setup-terraform@v3
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.14.5
-      - uses: actions/download-artifact@v8
-        with:
-          name: tfplan
-          path: deploy/cloud/gcp/platform
-      - name: init
-        run: |
-          terraform -chdir=deploy/cloud/gcp/platform init \
-            -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}" \
-            -backend-config="prefix=platform"
-      - name: apply the REVIEWED plan
-        run: terraform -chdir=deploy/cloud/gcp/platform apply -auto-approve tfplan
+          terraform_wrapper: false
+      - name: verify and consume the saved plan
+        env:
+          PLAN_SHA256: ${{ needs.plan.outputs.sha256 }}
+          PLAN_CREATED: ${{ needs.plan.outputs.created }}
+        run: bash scripts/cloud/gcp-plan.sh apply
 
   # ── Images: built per commit, deployed by DIGEST ──────────────────────────
   images:
-    needs: [changes, verify]
-    if: github.event_name != 'pull_request' && inputs.rollback_to == ''
+    permissions:
+      contents: read
+      id-token: write
+    needs: [plan, apply]
+    # A skipped apply is safe only for an explicitly unchanged plan.
+    if: |
+      !cancelled() && needs.plan.result == 'success' && (
+        (needs.plan.outputs.changed == 'true' && needs.apply.result == 'success')
+        || (needs.plan.outputs.changed == 'false' && needs.apply.result == 'skipped')
+      )
+    environment: Production
     runs-on: ubuntu-latest
     outputs:
       server: ${{ steps.out.outputs.server }}
@@ -277,15 +158,15 @@ jobs:
     strategy:
       fail-fast: true
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
       - name: registry login
         run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: is there already an image for this commit?
         id: probe
         run: |
@@ -314,7 +195,7 @@ jobs:
         # THE COMMIT BEING DEPLOYED. The buildx GHA cache makes a no-source-change
         # rebuild cheap.
         if: steps.probe.outputs.server_present != 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: deploy/server.Dockerfile
@@ -328,7 +209,7 @@ jobs:
       - name: build + push workspaced
         id: workspaced
         if: steps.probe.outputs.workspaced_present != 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: deploy/workspaced.Dockerfile
@@ -358,30 +239,27 @@ jobs:
 
   # ── Helm release ─────────────────────────────────────────────────────────
   deploy:
-    needs: [changes, images, apply]
-    # `always()` + explicit result checks: `apply` is SKIPPED when no
-    # infrastructure changed, and a skipped need would otherwise skip this job
-    # too - so an application-only commit would never deploy.
-    if: |
-      always() && github.event_name != 'pull_request' && inputs.rollback_to == ''
-      && needs.images.result == 'success'
-      && (needs.apply.result == 'success' || needs.apply.result == 'skipped')
+    permissions:
+      contents: read
+      id-token: write
+    needs: images
+    if: "!cancelled() && needs.images.result == 'success'"
     runs-on: ubuntu-latest
     environment: Production
     outputs:
       revision: ${{ steps.release.outputs.revision }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: google-github-actions/get-gke-credentials@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c # v2
         with:
           cluster_name: ${{ vars.GKE_CLUSTER }}
           location: ${{ vars.GKE_LOCATION }}
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v4.2.3
       - name: record the CURRENT revision (rollback target)
@@ -436,24 +314,22 @@ jobs:
 
   # ── Post-deploy proof ─────────────────────────────────────────────────────
   smoke:
+    permissions:
+      contents: read
+      id-token: write
     needs: [deploy]
-    # `always()` is REQUIRED here, not decorative. Skips propagate transitively
-    # through `needs`: `apply` is skipped when no infrastructure changed, and
-    # although `deploy` overrides that with always() and succeeds, a downstream
-    # job whose own `if` lacks always() still inherits the upstream skip. Without
-    # this, every application-only deploy silently shipped with NO smoke tests -
-    # a green pipeline that verified nothing.
-    if: always() && needs.deploy.result == 'success'
+    # An unchanged plan skips apply. Test every successful Helm deployment.
+    if: "!cancelled() && needs.deploy.result == 'success'"
     runs-on: ubuntu-latest
     environment: Production
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: google-github-actions/get-gke-credentials@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c # v2
         with:
           cluster_name: ${{ vars.GKE_CLUSTER }}
           location: ${{ vars.GKE_LOCATION }}
@@ -492,12 +368,12 @@ jobs:
   # non-JS client - does not block the login path.
   browser:
     needs: [deploy, smoke]
-    if: always() && needs.smoke.result == 'success'
+    if: "!cancelled() && needs.smoke.result == 'success'"
     runs-on: ubuntu-latest
     environment: Production
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: install chromium
@@ -516,7 +392,7 @@ jobs:
           TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
         run: npx playwright test
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: playwright-report
@@ -529,9 +405,12 @@ jobs:
   # never became ready; this covers the other case - a release that DID become
   # ready and then failed its smoke tests - plus the manual `rollback_to` path.
   rollback:
+    permissions:
+      contents: read
+      id-token: write
     needs: [deploy, smoke, browser]
     if: |
-      always() && (
+      always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (
         (needs.deploy.result == 'success'
           && (needs.smoke.result == 'failure' || needs.browser.result == 'failure'))
         || inputs.rollback_to != ''
@@ -539,23 +418,26 @@ jobs:
     runs-on: ubuntu-latest
     environment: Production
     steps:
-      - uses: actions/checkout@v7
-      - uses: google-github-actions/auth@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - uses: google-github-actions/get-gke-credentials@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - uses: google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c # v2
         with:
           cluster_name: ${{ vars.GKE_CLUSTER }}
           location: ${{ vars.GKE_LOCATION }}
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v4.2.3
       - name: helm rollback
+        env:
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
         run: |
           set -euo pipefail
-          TARGET="${{ inputs.rollback_to }}"
+          TARGET="$ROLLBACK_TO"
+          [[ -z "$TARGET" || "$TARGET" =~ ^[1-9][0-9]*$ ]] || exit 1
           if [ -z "$TARGET" ]; then
             # The last revision that was deployed and is not the one we just
             # shipped.
@@ -575,16 +457,13 @@ jobs:
 
   # ── Dashboard (Vercel) ───────────────────────────────────────────────────
   vercel:
-    needs: [changes, smoke, browser]
-    if: |
-      always() && inputs.rollback_to == ''
-      && needs.changes.outputs.web == 'true'
-      && (needs.smoke.result == 'success' || needs.smoke.result == 'skipped')
+    needs: [smoke, browser]
+    if: "!cancelled() && needs.smoke.result == 'success' && needs.browser.result == 'success'"
     runs-on: ubuntu-latest
     environment: Production
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: enable pnpm

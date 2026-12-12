@@ -421,6 +421,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/check-no-terraform-artifacts.sh
+      - run: bash scripts/cloud/gcp-plan-test.sh
 
   # Version drift guard. Every in-repo version field sat at 0.1.0 through TWO
   # releases because release.yml derived the published version from the git

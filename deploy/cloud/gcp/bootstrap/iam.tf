@@ -4,15 +4,9 @@
 # access token that impersonates a service account. There is no JSON key to
 # leak, rotate, or commit - which is the whole point.
 #
-# TWO identities, because plan and apply are different authorities:
-#
-#   fbx-planner   read-only, any branch. Pull-request plans run as this. A
-#                 compromised PR cannot change infrastructure because the
-#                 identity it can reach simply has no write permission.
-#   fbx-deployer  write. Reachable ONLY from refs/heads/<deploy_branch> AND
-#                 only from the `production` GitHub Environment, so the
-#                 environment's protection rules (reviewers, wait timer) sit
-#                 in the impersonation path rather than beside it.
+# Only the manual deploy workflow may authenticate. TerraformPlan can
+# read state and create the handoff. Production can apply that plan.
+# PR validation never receives a cloud identity.
 
 resource "google_iam_workload_identity_pool" "github" {
   project                   = var.project_id
@@ -36,11 +30,14 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.environment" = "assertion.environment"
   }
 
-  # LOAD-BEARING. Without a condition, every GitHub Actions workflow on
-  # github.com can mint a token against this pool - the issuer is shared by all
-  # of GitHub. This pins the exchange to one repository before any service
-  # account binding is even consulted.
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+  # Separate IAM members grant alternatives. Require all shared claims
+  # together here, then select the service account by environment below.
+  attribute_condition = join(" && ", [
+    "assertion.repository == ${jsonencode(var.github_repository)}",
+    "assertion.ref == ${jsonencode("refs/heads/${var.deploy_branch}")}",
+    "assertion.workflow_ref == ${jsonencode("${var.github_repository}/.github/workflows/deploy.yml@refs/heads/${var.deploy_branch}")}",
+    "assertion.event_name == 'workflow_dispatch'",
+  ])
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -66,8 +63,8 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 resource "google_service_account" "planner" {
   project      = var.project_id
   account_id   = "fbx-planner"
-  display_name = "Fluidbox CI - terraform plan (read-only)"
-  description  = "Impersonated by pull-request workflows. Read-only by construction."
+  display_name = "Fluidbox CI - terraform plan"
+  description  = "Reads state and creates short-lived plans from the TerraformPlan environment."
 }
 
 resource "google_service_account" "deployer" {
@@ -82,17 +79,7 @@ resource "google_service_account" "deployer" {
 resource "google_service_account_iam_member" "planner_wif" {
   service_account_id = google_service_account.planner.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
-}
-
-# The deployer binding is narrower on TWO axes at once: the git ref and the
-# GitHub Environment. `environment` only appears in the OIDC token when the job
-# declares `environment: production`, so a workflow that skips the protected
-# environment cannot reach this identity even from main.
-resource "google_service_account_iam_member" "deployer_wif" {
-  service_account_id = google_service_account.deployer.name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.ref/refs/heads/${var.deploy_branch}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.environment/TerraformPlan"
 }
 
 resource "google_service_account_iam_member" "deployer_wif_env" {
@@ -135,9 +122,8 @@ resource "google_project_iam_member" "deployer" {
   member  = google_service_account.deployer.member
 }
 
-# Read-only across the project. roles/viewer deliberately does NOT include
-# secretmanager.versions.access, so a plan can see that a secret EXISTS and
-# never what is in it.
+# State itself contains credentials. Limit the planner to the trusted workflow
+# even though it cannot modify infrastructure.
 resource "google_project_iam_member" "planner" {
   project = var.project_id
   role    = "roles/viewer"
@@ -152,13 +138,22 @@ resource "google_storage_bucket_iam_member" "deployer_state" {
   member = google_service_account.deployer.member
 }
 
-# Read-only. The GCS backend takes a lock by WRITING a .tflock object, which
-# this identity cannot do - so plan jobs must run `terraform plan -lock=false`.
-# That is safe for a read-only plan and is what the deploy workflow does; the
-# alternative (objectAdmin) would hand every pull request the ability to
-# overwrite production state.
+# The planner cannot write the state lock. Serialize manual runs in Actions
+# and let apply take the lock and reject stale state.
 resource "google_storage_bucket_iam_member" "planner_state" {
   bucket = google_storage_bucket.tfstate.name
   role   = "roles/storage.objectViewer"
   member = google_service_account.planner.member
+}
+
+resource "google_storage_bucket_iam_member" "planner_plans" {
+  bucket = google_storage_bucket.plans.name
+  role   = "roles/storage.objectCreator"
+  member = google_service_account.planner.member
+}
+
+resource "google_storage_bucket_iam_member" "deployer_plans" {
+  bucket = google_storage_bucket.plans.name
+  role   = "roles/storage.objectUser"
+  member = google_service_account.deployer.member
 }
