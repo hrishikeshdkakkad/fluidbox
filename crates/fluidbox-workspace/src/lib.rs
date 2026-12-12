@@ -27,6 +27,7 @@ pub mod collect;
 /// binary never links an HTTP client or an async runtime.
 #[cfg(feature = "store")]
 pub mod sigv4;
+pub mod snapshot;
 #[cfg(feature = "store")]
 pub mod store;
 

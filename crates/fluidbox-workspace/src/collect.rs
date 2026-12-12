@@ -40,7 +40,7 @@ impl Default for DiffCaps {
 
 #[derive(Debug)]
 pub struct CollectedDiff {
-    /// Unified `--binary` patch text (lossy UTF-8; possibly truncated).
+    /// Unified `--binary` patch text (strict UTF-8, possibly truncated).
     pub patch: String,
     pub truncated: bool,
     /// Size in bytes of the stored (post-truncation) content.
@@ -94,12 +94,32 @@ pub fn collect_diff_at(
                 .into(),
         };
     }
-    match collect_inner(scratch_root, worktree, baseline, base_commit, caps) {
+    match collect_inner(scratch_root, worktree, baseline, base_commit, caps, None) {
         Ok(diff) => CollectionOutcome::Diff(diff),
         Err(e) => CollectionOutcome::Missing {
             reason: format!("collection failed: {e}"),
         },
     }
+}
+
+/// Generate a byte-exact patch directly into private storage. A failed
+/// command never publishes its output, including on scratch exhaustion.
+pub fn patch_file(
+    worktree: &Path,
+    baseline: &Path,
+    scratch: &Path,
+    out: &Path,
+    base: Option<&str>,
+) -> Result<(), WorkspaceError> {
+    collect_inner(
+        scratch,
+        worktree,
+        baseline,
+        base,
+        &DiffCaps::default(),
+        Some(out),
+    )?;
+    Ok(())
 }
 
 fn collect_inner(
@@ -108,6 +128,7 @@ fn collect_inner(
     baseline: &Path,
     base_commit: Option<&str>,
     caps: &DiffCaps,
+    out: Option<&Path>,
 ) -> Result<CollectedDiff, WorkspaceError> {
     // Scratch space lives INSIDE the scratch root (cleaned with it) but
     // outside the worktree (never visible to any sandbox transport).
@@ -124,16 +145,16 @@ fn collect_inner(
     // A stale lock from a crashed materialization must not wedge collection.
     std::fs::remove_file(git_dir.join("index.lock")).ok();
 
+    let view = scratch.join("view");
     let result = (|| {
-        // Stage everything the agent produced (into OUR index), then diff
-        // against the base. --ignore-errors: an unreadable file skips, it
-        // doesn't forfeit the whole diff.
+        crate::snapshot::project(worktree, &view)?;
+        let worktree = &view;
         let add = run_git_scrubbed(
             &git_dir,
             worktree,
             &home,
             &hooks,
-            &["add", "-A", "--ignore-errors"],
+            &["add", "-A"],
             64 * 1024,
             caps.git_timeout,
         )?;
@@ -145,12 +166,26 @@ fn collect_inner(
         }
 
         let base = base_commit.unwrap_or("HEAD");
+        let output;
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ];
+        if let Some(path) = out {
+            output = format!("--output={}", path.display());
+            args.push(&output);
+        }
+        args.extend([base, "--"]);
         let diff = run_git_scrubbed(
             &git_dir,
             worktree,
             &home,
             &hooks,
-            &["diff", "--binary", "--no-color", "--no-ext-diff", base],
+            &args,
             caps.max_bytes,
             caps.git_timeout,
         )?;
@@ -162,13 +197,8 @@ fn collect_inner(
         }
 
         let truncated = diff.stdout_truncated;
-        // The stored artifact is the lossy-UTF-8 patch text. Integrity metadata
-        // MUST describe those exact stored bytes, NOT the raw git stdout: the
-        // collector's `stream` consumer verifies the received body against this
-        // header, so any raw/stored divergence (git output with invalid UTF-8)
-        // would otherwise make every such diff fail verification. When git
-        // output is valid UTF-8 — the common case — the two are identical.
-        let patch = String::from_utf8_lossy(&diff.stdout).into_owned();
+        let patch = String::from_utf8(diff.stdout)
+            .map_err(|_| WorkspaceError::Git("non-UTF8 patch".into()))?;
         let sha256 = {
             use sha2::{Digest, Sha256};
             let mut h = Sha256::new();
@@ -483,48 +513,21 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// M2: the integrity header (`bytes`/`sha256`) must describe the EXACT
-    /// stored artifact bytes — the lossy-UTF-8 patch that gets written — not
-    /// the raw git stdout. Otherwise the collector's `stream` consumer, which
-    /// verifies the received body against this header, would reject every diff
-    /// whose git output contained invalid UTF-8. A new tracked text file with
-    /// invalid UTF-8 (no NUL → git treats it as text and emits the raw bytes)
-    /// forces the raw/stored divergence.
     #[test]
-    fn diff_integrity_describes_stored_bytes_not_raw() {
+    fn rejects_lossy_text_patch() {
         let (tmp, ws) = fixture();
         std::fs::write(ws.host_dir.join("bad.txt"), [0xff, 0xfe, b'\n']).unwrap();
-        match collect_diff(
-            root_of(&ws),
-            ws.base_commit.as_deref(),
-            &DiffCaps::default(),
-        ) {
-            CollectionOutcome::Diff(d) => {
-                assert!(
-                    d.patch.contains('\u{FFFD}'),
-                    "precondition: lossy replacement must have occurred; patch: {:?}",
-                    d.patch
-                );
-                assert_eq!(
-                    d.bytes,
-                    d.patch.len() as u64,
-                    "bytes must describe the stored patch, not raw git stdout"
-                );
-                use sha2::{Digest, Sha256};
-                let want = format!("sha256:{}", hex::encode(Sha256::digest(d.patch.as_bytes())));
-                assert_eq!(d.sha256, want, "sha256 must be over the stored patch bytes");
-            }
-            CollectionOutcome::Missing { reason } => panic!("unexpected missing: {reason}"),
-        }
-        std::fs::remove_dir_all(&tmp).ok();
+        assert!(matches!(
+            collect_diff(
+                root_of(&ws),
+                ws.base_commit.as_deref(),
+                &DiffCaps::default()
+            ),
+            CollectionOutcome::Missing { .. }
+        ));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
-    /// H4 (archive transport + collection halves): an in-tree symlink present
-    /// in the worktree survives pack→unpack (the control-plane→pod archive
-    /// transport) AND appears in the collected diff (git mode 120000), matching
-    /// Docker. The `cmd_init`→`copy_tree`→/workspace half is covered by
-    /// `workspaced`'s `copy_tree_preserves_intree_symlink_and_drops_escaping`.
-    #[cfg(unix)]
     #[test]
     fn symlink_survives_pack_unpack_and_appears_in_diff() {
         let (tmp, ws) = fixture();
