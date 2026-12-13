@@ -7,6 +7,7 @@ pub mod governance;
 pub mod identity;
 pub mod mcp_sessions;
 pub mod network_grants;
+pub mod outputs;
 pub mod recipes;
 pub mod seed;
 pub mod system_worker;
@@ -7718,10 +7719,7 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
-    /// Seed a throwaway tenant + one `created` session, returning both ids. The
-    /// tenant insert rides `worker_tx` (a new tenant id is no GUC's tenant); the
-    /// policy/agent/revision/session ride the scoped repositories. Runs on the base
-    /// pool (superuser bypasses RLS), so it is agnostic to the enforcement asserted.
+    /// Seed a throwaway tenant and session using the worker and scoped repositories.
     async fn seed_tenant_session(pool: &PgPool) -> (Uuid, Uuid) {
         let tenant = Uuid::now_v7();
         {
@@ -7789,6 +7787,8 @@ mod tests {
         .unwrap();
         (tenant, session.id)
     }
+
+    mod output_tests;
 
     async fn cleanup_sw_tenant(pool: &PgPool, tenant: Uuid) {
         let mut tx = worker_tx(pool).await.unwrap();

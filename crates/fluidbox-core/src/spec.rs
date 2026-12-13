@@ -316,6 +316,10 @@ pub fn brokered_surfaces_have_tool(brokered: &[BrokeredSurface], server: &str, t
 /// Frozen at session creation; audit rows point here forever.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunSpec {
+    /// Presence opts a new run into the private, full-tree v1 contract.
+    /// Absent on historical sessions, which remain text-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_snapshot_v1_retention_secs: Option<u64>,
     pub agent_id: Uuid,
     pub agent_revision_id: Uuid,
     pub agent_name: String,
@@ -617,6 +621,7 @@ mod tests {
         // An empty set serializes to nothing (skip_serializing_if) so old
         // consumers of run_spec json never see a new key for plain runs.
         let spec_json = serde_json::to_value(RunSpec {
+            private_snapshot_v1_retention_secs: None,
             agent_id: Uuid::now_v7(),
             agent_revision_id: Uuid::now_v7(),
             agent_name: "a".into(),
@@ -773,6 +778,7 @@ mod tests {
 
     fn sample_run_spec() -> RunSpec {
         RunSpec {
+            private_snapshot_v1_retention_secs: None,
             agent_id: Uuid::now_v7(),
             agent_revision_id: Uuid::now_v7(),
             agent_name: "a".into(),

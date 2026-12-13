@@ -158,6 +158,13 @@ pub enum EventBody {
     /// abandon path, or because a human refused it.
     #[serde(rename = "network.grant.revoked")]
     NetworkGrantRevoked { mode: String, reason: String },
+    /// Lifecycle only. Never put manifest entries or payloads on the ledger.
+    #[serde(rename = "workspace.output")]
+    WorkspaceOutput {
+        representation: String,
+        status: String,
+        reason: Option<String>,
+    },
     /// Terminal artifact collection metadata — size/digest/truncation only,
     /// never payloads (the artifact row holds the content).
     #[serde(rename = "artifact.collected")]

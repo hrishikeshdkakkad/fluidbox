@@ -110,6 +110,21 @@ pub async fn create_session(
     .bind(invoked_by_user_id)
     .fetch_one(&mut *tx)
     .await?;
+    if run_spec["private_snapshot_v1_retention_secs"]
+        .as_u64()
+        .is_some()
+    {
+        sqlx::query(
+            "insert into workspace_outputs(id,tenant_id,session_id,representation)
+            values($1,$2,$3,'capture'),($4,$2,$3,'patch')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(scope.tenant_id())
+        .bind(row.id)
+        .bind(Uuid::now_v7())
+        .execute(&mut *tx)
+        .await?;
+    }
     // Resolved run resource bindings are written INSIDE this transaction — a run
     // and the frozen record of what it resolved commit together, or not at all
     // (design :391-463; invariant 21). The composite FK refuses a binding whose
@@ -619,4 +634,29 @@ pub async fn heartbeat(pool: &PgPool, scope: TenantScope, id: Uuid) -> sqlx::Res
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// This never grants permission to transition to Running. It only records
+/// the source of a finalization that raced provision. A finished session
+/// instead directs the caller to reap its late sandbox.
+pub async fn handoff_output_source(
+    pool: &PgPool,
+    scope: TenantScope,
+    id: Uuid,
+    handle: &Value,
+) -> sqlx::Result<bool> {
+    let mut tx = scoped_tx(pool, scope).await?;
+    let changed = sqlx::query(
+        "update sessions set sandbox_handle=$3 where id=$1 and tenant_id=$2
+        and status in ('initializing','cancelling','finalizing')
+        and (sandbox_handle is null or sandbox_handle=$3)
+        and exists(select 1 from session_finalizations where session_id=$1)",
+    )
+    .bind(id)
+    .bind(scope.tenant_id())
+    .bind(handle)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(changed.rows_affected() == 1)
 }
