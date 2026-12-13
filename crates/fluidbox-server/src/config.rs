@@ -429,6 +429,7 @@ pub struct Config {
     /// TTL for the stored-archive sweep (the leak backstop). The archive is
     /// single-use init transport — anything older than this is a leak.
     pub archive_ttl_secs: u64,
+    pub output_retention_secs: u64,
     /// Confine the operator (admin) token to `/v1/admin/*` (`FLUIDBOX_REQUIRE_SSO`).
     /// With it set, `Principal` refuses the admin token on data-plane routes —
     /// a hosted deployment authorizes only verified user principals there.
@@ -481,25 +482,11 @@ pub struct Config {
     /// [`WorkloadIdentityMode`] for why the default is a no-op and what `observe`
     /// is for; a malformed value fails boot.
     pub workload_identity: WorkloadIdentityMode,
-    /// Run admission & queueing (`FLUIDBOX_MAX_CONCURRENT_RUNS` + three
-    /// derived knobs, design 2026-08-23 §8). `None` — the default — means the
-    /// feature is OFF and behaviour is byte-identical to before it existed:
-    /// runs spawn directly, no dispatcher runs, and migration 0034's columns
-    /// are never written. See [`QueueCfg`] for each knob's derivation.
+    /// Optional run admission, disabled by default. See QueueCfg.
     pub queue: Option<QueueCfg>,
 
-    // ---- Workspace-archive storage (Phase F, Task 4) -----------------------
-    /// Where packed workspace archives live (`FLUIDBOX_ARCHIVE_STORE`, plus the
-    /// `FLUIDBOX_ARCHIVE_S3_*` family). `fs` — the default — is today's node-local
-    /// `<data_dir>/archives`, byte for byte; `s3` puts them in an S3-compatible
-    /// bucket so ANY replica can serve ANY run's archive GET, which is what takes
-    /// the `ReadWriteOnce` PVC off the critical path. Parsed and validated by
-    /// [`fluidbox_workspace::parse_store_config`], which fails boot naming the
-    /// variable on every malformed or incomplete value (the `FLUIDBOX_KMS_*` shape:
-    /// the mode selects which other variables become required).
-    /// (`FLUIDBOX_REPLICAS` is read alongside it — see [`parse_archive_store`] —
-    /// but is deliberately NOT carried here: its only job is a boot refusal, and
-    /// a process cannot act on its own replica count afterwards.)
+    /// Shared connection settings for input archives and private outputs.
+    /// parse_archive_store validates S3 settings and replica compatibility.
     pub archive_store: fluidbox_workspace::ArchiveStoreConfig,
 
     /// Optional dedicated listener for the Prometheus metrics exposition
@@ -778,6 +765,18 @@ impl Config {
                 get("FLUIDBOX_MAX_ARCHIVE_BYTES").ok(),
                 2 * 1024 * 1024 * 1024, // 2 GiB
             )?,
+            output_retention_secs: {
+                let ttl = parse_u64_env(
+                    "FLUIDBOX_OUTPUT_RETENTION_SECS",
+                    get("FLUIDBOX_OUTPUT_RETENTION_SECS").ok(),
+                    7 * 86400,
+                )?;
+                anyhow::ensure!(
+                    (1..=i32::MAX as u64).contains(&ttl),
+                    "invalid FLUIDBOX_OUTPUT_RETENTION_SECS"
+                );
+                ttl
+            },
             archive_ttl_secs: parse_u64_env(
                 "FLUIDBOX_ARCHIVE_TTL_SECS",
                 get("FLUIDBOX_ARCHIVE_TTL_SECS").ok(),

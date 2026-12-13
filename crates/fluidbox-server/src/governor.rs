@@ -1917,9 +1917,7 @@ mod tests {
     /// the process environment (unusable from a parallel test), and the mapping
     /// under test is exactly "does each field land in the right place" — which a
     /// helper that took seven arguments and built the same struct would not test.
-    /// `harness.rs` carries the same fixture for the same reason. If a new `Config`
-    /// field breaks this, adding it here is one line — and the break is a prompt to
-    /// ask whether the governor should be reading it.
+    /// Keep the shared fields consistent with the harness fixture.
     #[cfg(test)]
     fn cfg_with_egress(
         tenant: u32,
@@ -1984,6 +1982,7 @@ mod tests {
             internal_service: None,
             internal_service_namespace: None,
             max_archive_bytes: 0,
+            output_retention_secs: 604800,
             archive_ttl_secs: 0,
             require_sso: false,
             trust_forwarded_for: false,

@@ -1871,21 +1871,6 @@ pub async fn session_deliveries(
 
 // ─── Artifacts & cost ─────────────────────────────────────────────────────
 
-pub async fn list_artifacts(
-    principal: Principal,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<Value>> {
-    fluidbox_obs::span::record_subject_run(&id.to_string());
-    let scope = principal.scope();
-    let session = fluidbox_db::get_session(&state.pool, scope, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    rbac::ensure_run_visible(&principal, &session)?;
-    let artifacts = fluidbox_db::list_artifacts(&state.pool, scope, id).await?;
-    Ok(Json(json!({ "artifacts": artifacts })))
-}
-
 pub async fn get_artifact(
     principal: Principal,
     State(state): State<AppState>,

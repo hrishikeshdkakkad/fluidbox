@@ -2276,9 +2276,9 @@ mod schema_gate_tests {
     use fluidbox_core::schema_guard::SchemaCache;
     use fluidbox_core::spec::{Autonomy, BrokeredSurface, Budgets, TrustTier, WorkspaceSpec};
     use uuid::Uuid;
-
     fn base_spec(trust_tier: TrustTier) -> RunSpec {
         RunSpec {
+            private_snapshot_v1_retention_secs: None,
             agent_id: Uuid::now_v7(),
             agent_revision_id: Uuid::now_v7(),
             agent_name: "a".into(),

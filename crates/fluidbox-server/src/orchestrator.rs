@@ -13,6 +13,7 @@
 //! restart-recoverable worker re-drives any interrupted finalization, so a
 //! crash mid-finalize strands nothing.
 
+use crate::capture::{record_missing, store_collected};
 use crate::ledger;
 use crate::state::AppState;
 use fluidbox_core::event::{Actor, EventBody};
@@ -50,18 +51,15 @@ const EXIT_WAIT_SECS: i64 = 30;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A finalization claim older than this is re-drivable (the previous driver
-/// crashed). Derived from the worst healthy path — quiesce wait (30 s) +
-/// exit wait (30 s) + collection (120 s) + terminate (60 s) + bounded probes
-/// and DB writes — and every driver entry point is itself time-boxed at
-/// 300 s, so two drivers can never overlap and overwrite evidence.
-const FINALIZE_CLAIM_STALE_SECS: i64 = 420;
+/// crashed). Long-running transfers renew the claim alongside the lease.
+const FINALIZE_CLAIM_STALE_SECS: i64 = fluidbox_db::system_worker::FINALIZE_CLAIM_STALE_SECS;
 
 /// A finalize whose session has NO stored handle may be racing provisioning:
 /// Docker creates and starts the container BEFORE `provision` returns, and
 /// discovery is only a snapshot (the container may appear a moment later).
 /// Collection therefore waits this long after the intent landed — enough for
 /// the provisioning path to either persist the handle or hit the attach
-/// fence (which terminates the orphan) — before trusting "no sandbox".
+/// fence (which hands off the source) — before trusting "no sandbox".
 /// Applies only when a diff is expected (a pre-launch failure with no
 /// workspace never waits).
 const PROVISION_SETTLE_SECS: i64 = 120;
@@ -83,10 +81,6 @@ fn provisioning_may_be_in_flight(
 ) -> bool {
     outcome != "failed" && now < intent_created + chrono::Duration::seconds(PROVISION_SETTLE_SECS)
 }
-
-/// Terminal artifact collection is bounded: a hostile or huge worktree can
-/// waste the cap, never wedge `finalizing`.
-const COLLECT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a per-session driver lease is honored without a renew. Short enough
 /// that a crashed replica's sessions are re-drivable within a couple of worker
@@ -556,13 +550,7 @@ async fn begin_finalize(
 
     let state2 = state.clone();
     tokio::spawn(async move {
-        // Same bound as the recovery worker: EVERY driver entry point is
-        // time-boxed well under the 420 s claim, so two drivers can never
-        // overlap and overwrite each other's evidence.
-        let _ = tokio::time::timeout(Duration::from_secs(300), async {
-            drive_finalization(&state2, id).await;
-        })
-        .await;
+        drive_finalization(&state2, id).await;
     });
     FinalizeStart::Persisted { created }
 }
@@ -665,6 +653,10 @@ pub async fn drive_finalization(state: &AppState, id: Uuid) {
     // function awaits at every step, and an entered guard held across an await
     // attributes whatever the executor runs next to THIS run.
     let span = fluidbox_obs::span::run(&id.to_string(), None);
+    static DRIVERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let Ok(_guard) = DRIVERS.try_acquire() else {
+        return;
+    };
     drive_finalization_inner(state, id).instrument(span).await
 }
 
@@ -887,6 +879,13 @@ async fn collect_and_terminalize(
         return;
     };
 
+    let retention = session.run_spec["private_snapshot_v1_retention_secs"].as_u64();
+    let driver = fluidbox_db::outputs::Driver {
+        scope,
+        session: id,
+        epoch,
+        claim: intent.attempts,
+    };
     // A diff is only "expected" once the session had a workspace/sandbox — a
     // pre-launch failure records no artifact_missing noise.
     let expected_diff = session.started_at.is_some()
@@ -935,7 +934,7 @@ async fn collect_and_terminalize(
             // A missing/unparseable stored handle is NOT "gone": Docker
             // starts the container before `provision` returns, so a finalize
             // that raced provisioning first lets provisioning settle (the
-            // attach fence terminates the orphan), then consults provider
+            // attach fence hands off the source), then consults provider
             // truth (list_managed by session label) before touching the
             // worktree.
             let handle = match session_handle_state(&session) {
@@ -1006,20 +1005,44 @@ async fn collect_and_terminalize(
                     session_id: id,
                     base_commit: session.base_commit.clone(),
                 };
-                let collected = tokio::time::timeout(
-                    COLLECT_TIMEOUT,
-                    state.provider.collect_artifacts(handle.as_ref(), &ctx),
-                )
-                .await;
+                let collected = match (retention, handle.as_ref()) {
+                    (Some(ttl), Some(h)) => {
+                        match crate::capture::collect(state, driver, h, &ctx, ttl).await {
+                            Ok(Some(result)) => result,
+                            Ok(None) => return,
+                            Err(_) => {
+                                tracing::warn!(session_id=%id,retrying=true,"output ownership or persistence unavailable");
+                                return;
+                            }
+                        }
+                    }
+                    (_, None) => CollectedArtifacts::Missing {
+                        reason: "no_verified_runner".into(),
+                    },
+                    // Historical RunSpecs authorize the text diff alone.
+                    (None, Some(_)) => match tokio::time::timeout(
+                        Duration::from_secs(120),
+                        state.provider.collect_artifacts(handle.as_ref(), &ctx),
+                    )
+                    .await
+                    {
+                        Ok(Ok(result)) => result,
+                        _ => CollectedArtifacts::Missing {
+                            reason: "legacy_diff_unavailable".into(),
+                        },
+                    },
+                };
+                if hold_lease(state, scope, id).await != Some(epoch) {
+                    return;
+                }
                 let stored_ok = match collected {
-                    Ok(Ok(CollectedArtifacts::Collected(arts))) => {
+                    CollectedArtifacts::Collected(arts) if arts.iter().all(|a| !a.truncated) => {
                         store_collected(state, scope, id, arts).await
                     }
-                    Ok(Ok(CollectedArtifacts::Missing { reason })) => {
-                        record_missing_once(reason).await
+                    CollectedArtifacts::Collected(_) => {
+                        record_missing_once("partial_patch".into()).await
                     }
-                    Ok(Err(e)) => record_missing_once(format!("collector error: {e}")).await,
-                    Err(_) => record_missing_once("collection_timeout".into()).await,
+                    CollectedArtifacts::Missing { reason } => record_missing_once(reason).await,
                 };
                 if stored_ok.is_err() {
                     tracing::warn!(session_id = %id, error_kind = EK::DB, retrying = true, "artifact persistence failed");
@@ -1029,6 +1052,29 @@ async fn collect_and_terminalize(
         }
     }
 
+    if retention.is_some() {
+        // No launch, no verified exit or an unavailable source must never
+        // become a clean snapshot. Already committed views are immutable.
+        let reason = if !expected_diff {
+            "not_started"
+        } else if skip_collection {
+            "quiesce_timeout"
+        } else {
+            "no_verified_runner"
+        };
+        if hold_lease(state, scope, id).await != Some(epoch) {
+            return;
+        }
+        for view in ["capture", "patch"] {
+            if driver
+                .failure(&state.pool, view, reason, false)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
     // Summary — MUST land before the terminal transition: terminalizing
     // destroys the retry path (the intent is released after cleanup), so a
     // swallowed write here would lose the summary forever.
@@ -1197,79 +1243,6 @@ async fn finish_terminal_cleanup(
     fluidbox_db::delete_finalization(&state.pool, scope, id)
         .await
         .ok();
-}
-
-async fn store_collected(
-    state: &AppState,
-    scope: TenantScope,
-    id: Uuid,
-    arts: Vec<fluidbox_core::traits::CollectedArtifact>,
-) -> sqlx::Result<()> {
-    for a in arts {
-        // A clean worktree is a real (empty) result, not a missing diff — the
-        // artifact contract keeps a diff row on every collected run.
-        let (content, content_type): (String, String) =
-            if a.kind == "diff" && a.content.trim().is_empty() {
-                ("(no changes)".into(), "text/plain".into())
-            } else {
-                (a.content.clone(), a.content_type.clone())
-            };
-        fluidbox_db::upsert_artifact(
-            &state.pool,
-            scope,
-            id,
-            &a.kind,
-            &a.name,
-            &content,
-            &content_type,
-        )
-        .await?;
-        ledger::record(
-            state,
-            scope,
-            id,
-            Actor::System,
-            EventBody::ArtifactCollected {
-                kind: a.kind,
-                name: a.name,
-                bytes: a.bytes,
-                sha256: a.sha256,
-                truncated: a.truncated,
-            },
-        )
-        .await;
-    }
-    Ok(())
-}
-
-async fn record_missing(
-    state: &AppState,
-    scope: TenantScope,
-    id: Uuid,
-    reason: &str,
-) -> sqlx::Result<()> {
-    fluidbox_db::upsert_artifact(
-        &state.pool,
-        scope,
-        id,
-        "diff",
-        "changes.patch",
-        &format!("{MISSING_DIFF_PREFIX}: {reason})"),
-        "text/plain",
-    )
-    .await?;
-    ledger::record(
-        state,
-        scope,
-        id,
-        Actor::System,
-        EventBody::ArtifactMissing {
-            kind: "diff".into(),
-            reason: reason.into(),
-        },
-    )
-    .await;
-    Ok(())
 }
 
 async fn run(state: AppState, session_id: Uuid) -> anyhow::Result<()> {
@@ -1588,6 +1561,19 @@ async fn run(state: AppState, session_id: Uuid) -> anyhow::Result<()> {
     )
     .await?;
     if !attached {
+        // A fast runner can post /result before provision returns. Transfer
+        // custody to the existing finalization intent. Killing the pod here
+        // would destroy the only copy of its emptyDir before collection.
+        if fluidbox_db::handoff_output_source(
+            &state.pool,
+            scope,
+            session_id,
+            &serde_json::to_value(&handle)?,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         // The session entered wind-down or terminal while we were
         // provisioning — the finalizer owns it now. Best-effort immediate
         // kill; if this terminate fails, the finalizer's discovery-reap

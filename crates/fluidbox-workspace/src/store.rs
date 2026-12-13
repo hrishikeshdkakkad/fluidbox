@@ -461,9 +461,6 @@ pub fn build_store(
     data_dir: &Path,
     http: reqwest::Client,
 ) -> Arc<dyn ArchiveStore> {
-    // Both backends use `<data_dir>/archives`: the fs one as the archive's home,
-    // the s3 one as staging. Sharing the directory means an operator who
-    // switches fs→s3 still has the old files swept by the same TTL pass.
     let dir = data_dir.join("archives");
     match cfg {
         ArchiveStoreConfig::Fs => Arc::new(FsArchiveStore { dir }),
@@ -554,10 +551,7 @@ impl ArchiveStore for FsArchiveStore {
     }
 }
 
-/// List node-local archive files older than `ttl`. Failures are LOGGED, never
-/// silent — a persistent PVC error would otherwise retain a leak with no
-/// operational evidence. Shared by the `fs` backend (its whole listing) and the
-/// `s3` backend (its staging-leak half).
+/// Node-local archive or S3 staging files older than the leak backstop.
 fn stale_local_files(dir: &Path, ttl: Duration) -> Vec<ArchiveKey> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -991,6 +985,12 @@ impl S3ArchiveStore {
                 _ => break,
             }
         }
+        // Only direct children belong to the input archive lifecycle.
+        // Never reclaim another namespace, even with an empty S3 prefix.
+        out.retain(|key| {
+            matches!(key, ArchiveKey::Object(k) if k.strip_prefix(&self.cfg.prefix)
+                .is_some_and(|v| !v.contains('/')))
+        });
         Ok(out)
     }
 }

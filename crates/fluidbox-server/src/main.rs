@@ -5,6 +5,7 @@ mod bindings;
 mod broker;
 mod callback;
 mod capabilities;
+mod capture;
 mod catalog;
 mod config;
 mod connections;
@@ -28,6 +29,7 @@ mod metrics;
 mod netgrant;
 mod oauth;
 mod orchestrator;
+mod outputs;
 mod rbac;
 mod recipes;
 mod request_log;
@@ -581,7 +583,16 @@ async fn run() -> anyhow::Result<()> {
         .route("/sessions/{id}/events", get(api::get_events))
         .route("/sessions/{id}/events/stream", get(sse::stream))
         .route("/sessions/{id}/approvals", get(api::session_approvals))
-        .route("/sessions/{id}/artifacts", get(api::list_artifacts))
+        .route(
+            "/sessions/{id}/outputs",
+            get(outputs::list).delete(outputs::remove),
+        )
+        .route("/sessions/{id}/outputs/{entry}", get(outputs::metadata))
+        .route(
+            "/sessions/{id}/outputs/{entry}/content",
+            get(outputs::download),
+        )
+        .route("/sessions/{id}/artifacts", get(outputs::list_artifacts))
         .route("/sessions/{id}/artifacts/{aid}", get(api::get_artifact))
         .route("/sessions/{id}/cost", get(api::get_cost))
         .route("/sessions/{id}/deliveries", get(api::session_deliveries))
