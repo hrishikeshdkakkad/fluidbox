@@ -923,6 +923,7 @@ impl S3ArchiveStore {
         let mut out = Vec::new();
         for _ in 0..MAX_LIST_PAGES {
             let mut params: Vec<(String, String)> = vec![
+                ("delimiter".into(), "/".into()),
                 ("list-type".into(), "2".into()),
                 ("max-keys".into(), LIST_PAGE_SIZE.to_string()),
             ];
@@ -1022,16 +1023,8 @@ fn list_contents(xml: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Fold one ListObjectsV2 page's STALE keys (`LastModified <= cutoff`) into
-/// `out`, stopping the instant `out` reaches `max_keys`. Returns `true` when
-/// that ceiling was hit — the signal for [`S3ArchiveStore::stale_objects`] to
-/// stop paging rather than pile an unbounded number of keys into one `Vec`.
-///
-/// PURE and `max_keys`-parameterised so the ceiling is a unit test rather than a
-/// comment (a small `max_keys` trips it without materialising a million keys).
-/// The bound is on RETAINED keys because that is what spends memory and what the
-/// sweep then processes; a fresh key is neither retained nor swept, so it does
-/// not count against the ceiling.
+/// Bound retained stale keys across all ListObjectsV2 pages. Return true
+/// as soon as the caller must stop paging to stay within the memory budget.
 fn collect_stale_keys(
     body: &str,
     cutoff: chrono::DateTime<chrono::Utc>,
@@ -1802,6 +1795,12 @@ mod tests {
                     let mut xml = String::from(
                         "<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>false</IsTruncated>",
                     );
+                    // Simulate a backend which ignores delimiter. Even an
+                    // expired-looking output must never enter the input sweep.
+                    xml.push_str(
+                        "<Contents><Key>archives/workspace-outputs-v1/block.tar.gz</Key>\
+                        <LastModified>2001-01-01T00:00:00Z</LastModified></Contents>",
+                    );
                     for (k, (_, lm)) in st.objects.iter() {
                         xml.push_str(&format!(
                             "<Contents><Key>{k}</Key><LastModified>{lm}</LastModified></Contents>"
@@ -1927,7 +1926,7 @@ mod tests {
         // The signed query is the one sent, verbatim and sorted.
         assert_eq!(
             list.target,
-            "/fbx-archives/?list-type=2&max-keys=1000&prefix=archives%2F"
+            "/fbx-archives/?delimiter=%2F&list-type=2&max-keys=1000&prefix=archives%2F"
         );
 
         // DELETE removes it; a second delete is still success.
