@@ -581,6 +581,23 @@ impl ExecutionProvider for KubernetesProvider {
                         workload_addrs = pod_workload_addrs(&pod);
                         break;
                     }
+                    SandboxStatus::Terminated { .. }
+                        if pod
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.container_statuses.as_ref())
+                            .is_some_and(|cs| {
+                                cs.iter().any(|c| {
+                                    c.name == RUNNER_CONTAINER
+                                        && c.state.as_ref().is_some_and(|s| s.terminated.is_some())
+                                })
+                            }) =>
+                    {
+                        // A short runner can finish between polls. Its
+                        // collector and output volume are still live.
+                        workload_addrs = pod_workload_addrs(&pod);
+                        break;
+                    }
                     SandboxStatus::Terminated { exit_code, reason } => {
                         let _ = self.delete_pod(&name, Some(&uid)).await;
                         return Err(ProviderError::Other(format!(
@@ -676,15 +693,19 @@ impl ExecutionProvider for KubernetesProvider {
             .take_status()
             .ok_or_else(|| map_err("collector missing status"))?;
         Ok(Box::pin(async_stream::try_stream! {
-            let mut buf=vec![0;64*1024];
+            let mut buf = vec![0; 64 * 1024];
             loop {
-                let n=stdout.read(&mut buf).await.map_err(map_err)?;
-                if n==0{break}
-                yield bytes::Bytes::copy_from_slice(&buf[..n])
+                let n = stdout.read(&mut buf).await.map_err(map_err)?;
+                if n == 0 {
+                    break;
+                }
+                yield bytes::Bytes::copy_from_slice(&buf[..n]);
             }
-            let success=status.await.and_then(|s|s.status).as_deref()==Some("Success");
+            let success = status.await.and_then(|s| s.status).as_deref() == Some("Success");
             proc.join().await.map_err(map_err)?;
-            if !success{Err(map_err("collector failure"))?}
+            if !success {
+                Err(map_err("collector failure"))?;
+            }
         }))
     }
 

@@ -49,7 +49,7 @@ impl DockerProvider {
         if h.runtime != "docker"
             || info.id.as_deref() != Some(&h.external_id)
             || labels.get(SESSION_LABEL) != Some(&sid.to_string())
-            || labels.get(MANAGED_LABEL).map(String::as_str) != Some("1")
+            || !matches!(labels.get(MANAGED_LABEL).map(String::as_str),Some(v) if v=="1" || v==self.owner())
             || state.status != Some(bollard::models::ContainerStateStatusEnum::EXITED)
         {
             return Err(map_err("unverified runner exit"));
@@ -109,7 +109,10 @@ impl DockerProvider {
             cmd: Some(vec![command.into(), skip.to_string()]),
             env: Some(env),
             user: Some("10001:10001".into()),
-            labels: Some(HashMap::from([(WORKER.into(), sid.to_string())])),
+            labels: Some(HashMap::from([
+                (WORKER.into(), sid.to_string()),
+                ("fluidbox.collector-owner".into(), self.owner()),
+            ])),
             attach_stdout: Some(true),
             host_config: Some(HostConfig {
                 mounts: Some(mounts),
@@ -150,11 +153,17 @@ impl DockerProvider {
             .await
             .map_err(map_err)?;
         Ok(Box::pin(async_stream::try_stream! {
-            while let Some(item)=pipe.output.next().await {
-                if let LogOutput::StdOut{message}=item.map_err(map_err)?{yield message}
+            while let Some(item) = pipe.output.next().await {
+                if let LogOutput::StdOut { message } = item.map_err(map_err)? {
+                    yield message;
+                }
             }
-            let mut wait=guard.0.wait_container(&guard.1,None::<bollard::query_parameters::WaitContainerOptions>);
-            if !matches!(wait.next().await,Some(Ok(v)) if v.status_code==0){Err(map_err("collector exited unsuccessfully"))?}
+            let mut wait = guard.0.wait_container(
+                &guard.1, None::<bollard::query_parameters::WaitContainerOptions>
+            );
+            if !matches!(wait.next().await, Some(Ok(v)) if v.status_code == 0) {
+                Err(map_err("collector exited unsuccessfully"))?;
+            }
             drop(guard);
         }))
     }

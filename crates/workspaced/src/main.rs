@@ -1,7 +1,12 @@
 //! `workspaced` — the fluidbox in-pod workspace collector (design 2026-07-15).
 //!
-//! One tiny binary, four subcommands, run inside the sandbox Pod's
-//! collector/init containers:
+//! Docker workers and Kubernetes init and collector containers share the
+//! snapshot protocol. The other commands support init and legacy sessions.
+//!
+//!   workspaced index   — write metadata and digests before launch.
+//!   workspaced capture — emit both trees and final bodies in resumable frames.
+//!   workspaced patch   — independently frame a complete binary Git patch.
+//!   workspaced review  — length- and digest-checked legacy Docker text view.
 //!
 //!   workspaced init    — pull the immutable archive from the control plane,
 //!                        verify size+digest, unpack into /workspace with the
@@ -67,7 +72,7 @@ fn main() -> ExitCode {
         "diff" => cmd_diff(),
         "stream" => cmd_stream(),
         other => Err(format!(
-            "usage: workspaced <init|wait|diff|stream>; got '{other}'"
+            "usage: workspaced <init|index|capture|patch|review|wait|diff|stream>; got '{other}'"
         )),
     };
     match result {
@@ -189,9 +194,13 @@ fn review() -> Result<(), String> {
         env("FLUIDBOX_BASE_COMMIT").as_deref(),
         &DiffCaps::default(),
     ) {
-        CollectionOutcome::Diff(d) if !d.truncated => std::io::stdout()
-            .write_all(d.patch.as_bytes())
-            .map_err(|e| e.to_string()),
+        CollectionOutcome::Diff(d) if !d.truncated => {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{} {}", d.bytes, d.sha256)
+                .and_then(|_| out.write_all(d.patch.as_bytes()))
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())
+        }
         _ => Err("no complete text view".into()),
     }
 }

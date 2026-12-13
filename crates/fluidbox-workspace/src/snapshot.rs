@@ -80,7 +80,7 @@ impl Entry {
 
 const DIRECTORY: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY);
 fn open(dir: &File, name: &std::ffi::OsStr, flags: OFlags) -> io::Result<File> {
-    let flags = flags | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let flags = flags | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     #[cfg(target_os = "linux")]
     let fd = fs::openat2(
         dir,
@@ -122,7 +122,8 @@ fn inspect(dir: &File, name: &std::ffi::OsStr, e: &mut Entry) -> io::Result<Opti
     };
     match e.kind {
         Kind::File => {
-            let f = open(dir, name, OFlags::RDONLY)?;
+            // O_NONBLOCK is valid only on the data open, never the O_PATH probe.
+            let f = open(dir, name, OFlags::RDONLY | OFlags::NONBLOCK)?;
             let now = fs::fstat(&f)?;
             if (now.st_dev, now.st_ino, now.st_size) != (st.st_dev, st.st_ino, st.st_size) {
                 return Err(io::Error::other("unstable entry"));
@@ -395,6 +396,35 @@ mod tests {
         project(&root, &tmp.path().join("view")).unwrap();
         assert!(!tmp.path().join("view/nested/.git").exists());
     }
+    #[test]
+    fn malformed_components_and_shortened_replays_fail_closed() {
+        let mut e = Entry {
+            kind: Kind::File,
+            mode: 0o600,
+            size: 1,
+            parent: String::new(),
+            name_hex: String::new(),
+            target_hex: None,
+            error: None,
+        };
+        for bad in ["", ".", "..", "/root", "one/two", "nul\0name"] {
+            e.name_hex = hex::encode(bad);
+            assert!(e.id().is_err());
+        }
+        e.name_hex = hex::encode("file");
+        e.parent = "abcdef".into();
+        assert!(e.id().is_err());
+        e.parent.clear();
+        e.target_hex = Some("ab".into());
+        assert!(e.id().is_err());
+        e.target_hex = None;
+        e.size = u64::MAX;
+        assert!(e.id().is_err());
+        let mut short = Frames::start(io::sink(), 2).unwrap();
+        short.write_all(b"only one frame").unwrap();
+        assert!(short.finish().is_err());
+    }
+
     #[test]
     fn resume_skips_only_verified_blocks() {
         let data = vec![42; BLOCK + 7];

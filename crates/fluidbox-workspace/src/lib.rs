@@ -309,7 +309,7 @@ fn count_files(dir: &Path) -> u64 {
                 if p.file_name().map(|f| f == ".git").unwrap_or(false) {
                     continue;
                 }
-                if p.is_dir() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
                     walk(&p, n);
                 } else {
                     *n += 1;
@@ -694,11 +694,18 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), WorkspaceError> {
         }
         let from = entry.path();
         let to = dst.join(&name);
-        if from.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
+        } else if kind.is_dir() {
             std::fs::create_dir_all(&to)?;
             copy_tree(&from, &to)?;
-        } else {
+        } else if kind.is_file() {
             std::fs::copy(&from, &to)?;
+        } else {
+            return Err(WorkspaceError::Invalid(
+                "special file in local input".into(),
+            ));
         }
     }
     Ok(())

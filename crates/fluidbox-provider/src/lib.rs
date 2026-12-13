@@ -61,6 +61,14 @@ impl DockerProvider {
         Ok(())
     }
 
+    // Multiple independent dev stacks can share one daemon. The old
+    // global "managed=1" sweep could delete a different stack's source
+    // between checkpoints. The canonical data root survives restarts.
+    fn owner(&self) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        hex::encode(sha2::Sha256::digest(self.data_dir.as_os_str().as_bytes()))
+    }
+
     async fn ensure_network(&self, name: &str, internal: bool) -> Result<(), ProviderError> {
         // Idempotent: ignore "already exists".
         let req = NetworkCreateRequest {
@@ -145,7 +153,7 @@ impl ExecutionProvider for DockerProvider {
 
         let mut labels = HashMap::new();
         labels.insert(SESSION_LABEL.to_string(), spec.session_id.to_string());
-        labels.insert(MANAGED_LABEL.to_string(), "1".to_string());
+        labels.insert(MANAGED_LABEL.to_string(), self.owner());
 
         let mut binds = Vec::new();
         if let Some(dir) = &spec.workspace_host_dir {
@@ -284,21 +292,29 @@ impl ExecutionProvider for DockerProvider {
         let mut patch = Vec::new();
         while let Some(chunk) = stream.next().await {
             let b = chunk?;
-            if patch.len() + b.len() > fluidbox_workspace::DiffCaps::default().max_bytes {
+            if patch.len() + b.len() > fluidbox_workspace::DiffCaps::default().max_bytes + 128 {
                 return Err(map_err("oversize legacy diff"));
             }
             patch.extend_from_slice(&b);
         }
-        let content = String::from_utf8(patch).map_err(|_| map_err("non-text diff"))?;
+        let text = String::from_utf8(patch).map_err(|_| map_err("non-text diff"))?;
+        let (header, body) = text
+            .split_once('\n')
+            .ok_or_else(|| map_err("missing patch header"))?;
+        let sha256 = format!(
+            "sha256:{}",
+            hex::encode(sha2::Sha256::digest(body.as_bytes()))
+        );
+        if header != format!("{} {sha256}", body.len()) || body.contains('\0') {
+            return Err(map_err("invalid legacy patch"));
+        }
+        let content = body.to_owned();
         Ok(CollectedArtifacts::Collected(vec![CollectedArtifact {
             kind: "diff".into(),
             name: "changes.patch".into(),
             content_type: "text/x-diff".into(),
             truncated: false,
-            sha256: format!(
-                "sha256:{}",
-                hex::encode(sha2::Sha256::digest(content.as_bytes()))
-            ),
+            sha256,
             bytes: content.len() as u64,
             content,
         }]))
@@ -345,7 +361,10 @@ impl ExecutionProvider for DockerProvider {
         let worker_opts = ListContainersOptionsBuilder::new()
             .all(true)
             .filters(&HashMap::from([
-                ("label".to_string(), vec!["fluidbox.collector".to_string()]),
+                (
+                    "label".to_string(),
+                    vec![format!("fluidbox.collector-owner={}", self.owner())],
+                ),
                 (
                     "status".to_string(),
                     vec![
@@ -374,7 +393,7 @@ impl ExecutionProvider for DockerProvider {
             }
         }
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
-        filters.insert("label".to_string(), vec![format!("{MANAGED_LABEL}=1")]);
+        filters.insert("label".to_string(), vec![MANAGED_LABEL.to_string()]);
         let opts = ListContainersOptionsBuilder::new()
             .all(true)
             .filters(&filters)
@@ -393,6 +412,21 @@ impl ExecutionProvider for DockerProvider {
             else {
                 continue;
             };
+            let owner = labels.get(MANAGED_LABEL).map(String::as_str);
+            if owner == Some("1") {
+                // Legacy runners have no owner label. Only adopt mounts
+                // rooted in our own workspace. Legacy mountless orphans
+                // retain their original cleanup semantics.
+                let expected = workspace::session_workspace_root(&self.data_dir, sid).join("repo");
+                if c.mounts.iter().flatten().any(|m| {
+                    m.destination.as_deref() == Some("/workspace")
+                        && m.source.as_deref() != expected.to_str()
+                }) {
+                    continue;
+                }
+            } else if owner != Some(self.owner().as_str()) {
+                continue;
+            }
             let net = c
                 .network_settings
                 .and_then(|ns| ns.networks)
