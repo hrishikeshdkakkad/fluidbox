@@ -15,7 +15,7 @@ export type TagGroup = { name: string; tags: TagSection[] };
 
 export const API_TITLE = "fluidbox Control Plane API";
 export const API_VERSION = "0.3.0";
-export const OPERATION_COUNT = 106;
+export const OPERATION_COUNT = 110;
 export const GROUPS: TagGroup[] = [
   {
     "name": "Public API",
@@ -74,6 +74,50 @@ export const GROUPS: TagGroup[] = [
             "path": "/v1/sessions/{id}/cost",
             "summary": "Get run cost",
             "description": "The metered cost of the run. Usage is teed off the streaming LLM\nresponse by the facade, so this is measured rather than estimated.\n",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "listWorkspaceOutputs",
+            "method": "GET",
+            "path": "/v1/sessions/{id}/outputs",
+            "summary": "Page through private workspace entries",
+            "description": "Requires run visibility and either the invoking user or a tenant operator.\nThe manifest includes sensitive ignored files and Git metadata. A page\ncontains metadata only. Use the returned next cursor until it is null.\n",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "deleteWorkspaceOutputs",
+            "method": "DELETE",
+            "path": "/v1/sessions/{id}/outputs",
+            "summary": "Revoke a finished run's private workspace and patch",
+            "description": "Requires the same access as listing. Physical storage reclamation is asynchronous. Legacy artifacts remain.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "getWorkspaceOutput",
+            "method": "GET",
+            "path": "/v1/sessions/{id}/outputs/{entry}",
+            "summary": "Read private file or patch metadata",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "downloadWorkspaceOutput",
+            "method": "GET",
+            "path": "/v1/sessions/{id}/outputs/{entry}/content",
+            "summary": "Download original bytes or a single byte range",
+            "description": "Only readable regular files and complete patches have bodies. Verify the\nwhole-file SHA-256 after resuming. Treat an interrupted body as incomplete.\n",
             "security": [
               "adminToken"
             ],

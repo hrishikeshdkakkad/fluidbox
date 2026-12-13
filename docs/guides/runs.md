@@ -101,6 +101,111 @@ reviewable before anything leaves the machine. Cost is **measured, not
 estimated**: usage is teed off the streaming model response by the facade as
 it passes through, and the same numbers back the budget stop.
 
+## Download private workspace files
+
+New runs preserve the final contents of the run-owned workspace, including
+unchanged files, ignored files, repository metadata and unfamiliar formats.
+**Assume the snapshot contains secrets.** Keep credentials outside the
+workspace. The runner can copy anything it can read into its outputs.
+Only the invoking user with run visibility or an authorized operator can
+list or fetch raw entries. For machine-initiated runs without an invoking
+user, use operator access. Raw names and bodies stay out of timeline events,
+callbacks and dashboard previews. The usual summary and review diff keep
+their existing visibility and retention.
+
+```bash
+export FLUIDBOX_API_URL="$FLUIDBOX_URL"
+fluidbox outputs "$RUN" --limit 50
+# Follow a non-null next cursor with --after "$CURSOR".
+fluidbox download "$RUN" "$ENTRY_ID" --to ./result.bin
+# After an interrupted transfer, use the same directory and entry.
+fluidbox download "$RUN" "$ENTRY_ID" --to ./result.bin --resume
+```
+
+Use a trusted, existing destination directory without symlink components.
+The CLI stores a private `.fluidbox-<sha256>.part` there, checks length and
+SHA-256 across the saved prefix and new bytes, and publishes without replacing
+an existing file. On a digest mismatch, discard the bad partial before
+starting fresh. Treat even verified files as untrusted.
+
+The API mirrors these commands under `/v1/sessions/{id}/outputs`. The list
+returns `views`, `review`, `entries` and `next`. Each entry has an opaque ID,
+a parent ID (empty at the root), raw component bytes in `name_hex`, and a
+display `name` when valid UTF-8. Follow parent IDs across pages to reconstruct
+paths. The `change` field compares the actual initial and final trees.
+Deleted entries have their original metadata. Links have a hex target.
+Directories, special files, links, deletions and unreadable entries have
+no downloadable body. Modes record Unix permission bits. Ownership, ACLs,
+extended attributes, hard-link topology and sparse extents are outside this
+format. Regular files preserve their logical bytes.
+
+Read metadata at `/{entry}` under the list route. Append `/content` for
+an attachment. A single `Range: bytes=1048576-` resumes at that byte.
+Expect 206 and a matching Content-Range. Invalid ranges return 416.
+Check the completed length and the whole-file digest in `X-Content-SHA256`.
+A broken response can mean interrupted transport, expiry or corrupt storage.
+Each new request checks access again.
+
+### Interpret the result
+
+Run outcome, capture and Git review are independent. Historical runs have
+an empty views list and retain the original artifacts endpoint.
+A complete capture includes the whole readable tree. An incomplete capture
+publishes readable files with explicit per-entry errors. A failed capture
+has no published manifest. While pending or in progress, inspect `verified`
+and `reason` on each view and the `workspace.output` events.
+
+A complete zero-byte patch means no Git changes. Ignored files can still
+have changed. Only a complete capture and complete patch permit patch
+download. For `review=full_patch`, pass the patch view's UUID to the same
+download command. Review and run `git apply --check` in a clean checkout
+of the starting revision before applying. Git runs separately in isolated
+scratch. Its own resource or time limits can make review unavailable.
+The legacy diff row holds an intact text patch up to 8 MiB or an explicit
+marker. Larger or non-text patches stay available as bytes. Never apply a
+marker, preview or interrupted download.
+
+### Retention and recovery
+
+The server freezes the private snapshot policy and
+`FLUIDBOX_OUTPUT_RETENTION_SECS` (default 604800, seven days) at creation.
+Each published view expires from publication. After the run finishes,
+`DELETE /v1/sessions/{id}/outputs` revokes both views immediately and
+idempotently. The cleanup worker retries physical removal asynchronously.
+Deleting private outputs does not delete inline artifacts or summaries.
+
+The worker reads an exited runner's tree without following links or crossing
+mounts. The server checkpoints verified 1 MiB blocks, renews ownership during
+transfer and publishes the manifest atomically. There is no overall capture
+timer. A stalled read or write can fail after 120 seconds. On interruption,
+restore the same database, data directory, provider and storage configuration.
+Leave the runner and workspace intact. The finalizer automatically reclaims
+a stale claim after seven minutes, rechecks the source and verified prefix,
+and resumes. Three consecutive capture failures without a new checkpoint
+end the attempt. Inspect the recorded reason, restore capacity or connectivity
+promptly, and rerun the task if the source has been lost or cleaned up.
+Storage capacity, pod lifetime, node loss and filesystem permissions can
+prevent capture. Kubernetes shares the pod network and the runner's existing
+pod deadline and ephemeral-storage budget. Account for collection when
+sizing those infrastructure limits.
+
+### Upgrade and rollback
+
+Drain running sessions before changing versions. Apply migrations 0035 and
+0036 with the normal migrator and use matching server and `workspaced` images.
+For local Docker run `just collector-build`. The worker has no storage
+credentials. The server uses the archive backend settings with separate
+`outputs-v1/archives` storage under the data directory or
+`workspace-outputs-v1/` under the configured S3 prefix. Keep storage private,
+protect backups and exclude the output prefix from input lifecycle policies.
+Keep the backend, prefix and data directory stable while references exist.
+
+Before rolling back, finish pending captures and export needed results.
+Preserve the new tables and objects. Older servers cannot serve the new
+routes and their archive sweep can reclaim nested S3 keys. Isolate those
+keys from the old sweep or drain and expire them before rollback. Never run
+old and new finalizers against the same sessions.
+
 ## Runs started by machines
 
 API triggers, schedules, and connected-service events all converge on the

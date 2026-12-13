@@ -232,6 +232,30 @@ export const SEARCH_SECTIONS: SearchSection[] = [
  {
   "slug": "runs",
   "title": "Runs & the timeline",
+  "heading": "Download private workspace files",
+  "text": "New runs preserve the final contents of the run-owned workspace, including unchanged files, ignored files, repository metadata and unfamiliar formats. Assume the snapshot contains secrets. Keep credentials outside the workspace. The runner can copy anything it can read into its outputs. Only the invoking user with run visibility or an authorized operator can list or fetch raw entries. For machine-initiated runs without an invoking user, use operator access. Raw names and bodies stay out of timeline events, callbacks and dashboard previews. The usual summary and review diff keep their existing visibility and retention. export FLUIDBOX_API_URL=\"$FLUIDBOX_URL\" fluidbox outputs \"$RUN\" --limit 50 # Follow a non-null next cursor with --after \"$CURSOR\". fluidbox download \"$RUN\" \"$ENTRY_ID\" --to ./result.bin # After an interrupted transfer, use the same directory and entry. fluidbox download \"$RUN\" \"$ENTRY_ID\" --to ./result.bin --resume Use a trusted, existing destination directory without symlink components. The CLI stores a private .fluidbox-<sha256>.part there, checks length and SHA-256 across the saved prefix and new bytes, and publishes without replacing an existing file. On a digest "
+ },
+ {
+  "slug": "runs",
+  "title": "Runs & the timeline",
+  "heading": "Interpret the result",
+  "text": "Run outcome, capture and Git review are independent. Historical runs have an empty views list and retain the original artifacts endpoint. A complete capture includes the whole readable tree. An incomplete capture publishes readable files with explicit per-entry errors. A failed capture has no published manifest. While pending or in progress, inspect verified and reason on each view and the workspace.output events. A complete zero-byte patch means no Git changes. Ignored files can still have changed. Only a complete capture and complete patch permit patch download. For review=full_patch, pass the patch view's UUID to the same download command. Review and run git apply --check in a clean checkout of the starting revision before applying. Git runs separately in isolated scratch. Its own resource or time limits can make review unavailable. The legacy diff row holds an intact text patch up to 8 MiB or an explicit marker. Larger or non-text patches stay available as bytes. Never apply a marker, preview or interrupted download."
+ },
+ {
+  "slug": "runs",
+  "title": "Runs & the timeline",
+  "heading": "Retention and recovery",
+  "text": "The server freezes the private snapshot policy and FLUIDBOX_OUTPUT_RETENTION_SECS (default 604800, seven days) at creation. Each published view expires from publication. After the run finishes, DELETE /v1/sessions/{id}/outputs revokes both views immediately and idempotently. The cleanup worker retries physical removal asynchronously. Deleting private outputs does not delete inline artifacts or summaries. The worker reads an exited runner's tree without following links or crossing mounts. The server checkpoints verified 1 MiB blocks, renews ownership during transfer and publishes the manifest atomically. There is no overall capture timer. A stalled read or write can fail after 120 seconds. On interruption, restore the same database, data directory, provider and storage configuration. Leave the runner and workspace intact. The finalizer automatically reclaims a stale claim after seven minutes, rechecks the source and verified prefix, and resumes. Three consecutive capture failures without a new checkpoint end the attempt. Inspect the recorded reason, restore capacity or connectivity promptly, and rerun the task if the source has been lost or cleaned up. Storage capacity, pod lifetime"
+ },
+ {
+  "slug": "runs",
+  "title": "Runs & the timeline",
+  "heading": "Upgrade and rollback",
+  "text": "Drain running sessions before changing versions. Apply migrations 0035 and 0036 with the normal migrator and use matching server and workspaced images. For local Docker run just collector-build. The worker has no storage credentials. The server uses the archive backend settings with separate outputs-v1/archives storage under the data directory or workspace-outputs-v1/ under the configured S3 prefix. Keep storage private, protect backups and exclude the output prefix from input lifecycle policies. Keep the backend, prefix and data directory stable while references exist. Before rolling back, finish pending captures and export needed results. Preserve the new tables and objects. Older servers cannot serve the new routes and their archive sweep can reclaim nested S3 keys. Isolate those keys from the old sweep or drain and expire them before rollback. Never run old and new finalizers against the same sessions."
+ },
+ {
+  "slug": "runs",
+  "title": "Runs & the timeline",
   "heading": "Runs started by machines",
   "text": "API triggers, schedules, and connected-service events all converge on the same creation path and freeze the same RunSpec — with the invocation context recorded (which subscription, which delivery, which actor). See Triggers & schedules. Results can be delivered outward by signed, retrying webhooks — decoupled from the run, so a dead receiver never affects one."
  },
@@ -509,13 +533,13 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "docker",
   "title": "Docker",
   "heading": "Where the isolation actually is",
-  "text": "Each run gets a fresh container from the harness's runner image, with a bind-mounted workspace copy and a per-session token disguised as its model API key. The workload needs no network egress: model calls terminate at the control plane's facade, credentialed git happened before the sandbox existed, and brokered tools execute control-plane-side. Docker here is the development-grade provider; the same ExecutionProvider seam backs the Kubernetes provider, where runs are Jobs with NetworkPolicy-enforced zero egress."
+  "text": "Each run gets a fresh container from the harness's runner image, with a bind-mounted workspace copy and a per-session token disguised as its model API key. The workload needs no network egress: model calls terminate at the control plane's facade, credentialed git happened before the sandbox existed, and brokered tools execute control-plane-side. Docker here is the development-grade provider; the same ExecutionProvider seam backs the Kubernetes provider, where runs are pods with NetworkPolicy-enforced zero egress. Docker uses a separate non-root workspaced container to index the tree before launch and read it after exit. It has a read-only input, private scratch, no Docker socket and no network. Rebuild it with just collector-build after changes to the workspace protocol. Use FLUIDBOX_COLLECTOR_IMAGE for a pinned image. See private workspace files."
  },
  {
   "slug": "docker",
   "title": "Docker",
   "heading": "Published images",
-  "text": "Releases publish five images to GHCR (server, web, sandbox-runner, codex-runner, plus the Helm chart as OCI). Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
+  "text": "Releases publish five images to GHCR (server, web, sandbox-runner, codex-runner and workspaced) plus the Helm chart as OCI. Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
  },
  {
   "slug": "docker",

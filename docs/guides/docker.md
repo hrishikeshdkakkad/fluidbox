@@ -71,13 +71,20 @@ API key. The workload needs **no network egress**: model calls terminate at
 the control plane's facade, credentialed git happened before the sandbox
 existed, and brokered tools execute control-plane-side. Docker here is the
 development-grade provider; the same `ExecutionProvider` seam backs the
-[Kubernetes provider](./kubernetes.md), where runs are Jobs with
+[Kubernetes provider](./kubernetes.md), where runs are pods with
 NetworkPolicy-enforced zero egress.
+
+Docker uses a separate non-root `workspaced` container to index the tree
+before launch and read it after exit. It has a read-only input, private
+scratch, no Docker socket and no network. Rebuild it with
+`just collector-build` after changes to the workspace protocol. Use
+`FLUIDBOX_COLLECTOR_IMAGE` for a pinned image. See
+[private workspace files](./runs.md#download-private-workspace-files).
 
 ## Published images
 
 Releases publish five images to GHCR (`server`, `web`, `sandbox-runner`,
-`codex-runner`, plus the Helm chart as OCI). Pin runner images to the
+`codex-runner` and `workspaced`) plus the Helm chart as OCI. Pin runner images to the
 release you deploy — the runner contract is versioned with the server, and
 a mismatched pair refuses loudly rather than degrading silently.
 
