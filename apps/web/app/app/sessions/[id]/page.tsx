@@ -27,12 +27,25 @@ import {
 import { StateError } from "../../../components/state";
 import { useSmartPolling } from "../../../lib/useSmartPolling";
 
+type OutputStatus = { capture?: string; patch?: string; review?: string };
+
+const reviewLabels: Record<string, string> = {
+  missing_capture: "No snapshot was collected.",
+  incomplete_capture: "Some entries could not be read. Review is unavailable.",
+  no_git_changes: "No Git changes. Ignored files may still have changed.",
+  full_patch: "The complete Git patch is available for download.",
+  pending: "Collection is still in progress.",
+  diff_unavailable: "The Git diff is unavailable. Captured files are still available.",
+  expired: "The private snapshot has expired.",
+};
+
 export default function SessionDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [session, setSession] = useState<Session | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [outputs, setOutputs] = useState<OutputStatus>({});
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [deliveries, setDeliveries] = useState<ResultDelivery[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,7 +64,7 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
     const [core, approvalResult, artifactResult, deliveryResult] = await Promise.allSettled([
       apiGet<{ session: Session; usage: Usage }>(`/sessions/${id}`),
       apiGet<{ approvals: Approval[] }>(`/sessions/${id}/approvals`),
-      apiGet<{ artifacts: Artifact[] }>(`/sessions/${id}/artifacts`),
+      apiGet<{ artifacts: Artifact[]; workspace?: OutputStatus }>(`/sessions/${id}/artifacts`),
       apiGet<{ deliveries: ResultDelivery[] }>(`/sessions/${id}/deliveries`),
     ]);
     const failed: string[] = [];
@@ -72,6 +85,7 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
     }
     if (artifactResult.status === "fulfilled") {
       setArtifacts(artifactResult.value.artifacts);
+      setOutputs(artifactResult.value.workspace ?? {});
     } else {
       failed.push("artifacts");
     }
@@ -180,10 +194,29 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
           </div>
         </>
       )}
+      {outputs.capture && (
+        <>
+          <div className="sectitle">private workspace</div>
+          <div className="panel pad">
+            <strong>Capture {outputs.capture.replaceAll("_", " ")}</strong>
+            <p>{reviewLabels[outputs.review ?? ""]}</p>
+            {(outputs.capture === "complete" || outputs.capture === "incomplete") && (
+              <code>fluidbox outputs {id}</code>
+            )}
+          </div>
+        </>
+      )}
+      {terminal && !outputs.capture && !diff && !loadError && (
+        <div className="panel pad">No workspace evidence is available for this run.</div>
+      )}
       {diff && (
         <>
           <div className="sectitle">changes</div>
-          <DiffView content={diff.content} />
+          {diff.content.startsWith("(diff unavailable") || diff.content === "(no changes)" ? (
+            <div className="panel pad">{diff.content}</div>
+          ) : (
+            <DiffView content={diff.content} />
+          )}
         </>
       )}
     </>
