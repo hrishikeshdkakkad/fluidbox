@@ -95,40 +95,26 @@ pub async fn boot_orphan_sweep(state: AppState) {
     }
 }
 
-/// Re-drive every session that has a persisted finalization intent but hasn't
-/// reached terminal — the restart-recovery + crashed-driver path. Claim-
+/// Offer a bounded page of claimable finalizations. This includes sessions that never
+/// reached terminal and sessions that still owe cleanup. Claim-
 /// guarded in `drive_finalization`, so this never double-finalizes.
 async fn recover_finalizations(state: &AppState, at_boot: bool) {
     match fluidbox_db::system_worker::pending_finalizations(&state.pool).await {
         Ok(ids) => {
             for id in ids {
-                // Every pending intent is offered to the driver; the CLAIM
-                // decides whether anyone else is already on it. At boot a
-                // pending intent really was interrupted (the previous process
-                // is gone), so that is worth a line. On the 20 s tick it is
-                // usually a finalization the run's own driver is mid-way
-                // through — logging "resuming an interrupted finalization"
-                // there was false alarm on every healthy run.
+                // A boot scan may race another replica. The claim and
+                // epoch checks still decide which driver may proceed.
                 if at_boot {
                     tracing::info!(session_id = %id, worker = "finalize_driver", "resuming a finalization interrupted by the previous process");
                 } else {
                     tracing::debug!(session_id = %id, worker = "finalize_driver", "offering a pending finalization to the driver");
                 }
-                // Bounded so one hung drive cannot starve the rest of the
-                // backlog (this worker is serial). An abandoned drive's
-                // claim goes stale and is retried; 300 s comfortably covers
-                // the worst healthy path (quiesce 30 + exit-wait 30 +
-                // collect 120 + terminate 60) while staying under the 420 s
-                // claim window, so drivers never overlap.
-                if tokio::time::timeout(
-                    Duration::from_secs(300),
-                    orchestrator::drive_finalization(state, id),
-                )
-                .await
-                .is_err()
-                {
-                    tracing::warn!(session_id = %id, error_kind = EK::TIMEOUT, retrying = true, worker = "finalize_driver", "finalization drive timed out");
-                }
+                // A claim is durable. A busy driver will be offered again
+                // on the next tick. Never block boot on a long transfer.
+                let state = state.clone();
+                tokio::spawn(async move {
+                    orchestrator::drive_finalization(&state, id).await;
+                });
             }
         }
         Err(e) => {
@@ -138,6 +124,7 @@ async fn recover_finalizations(state: &AppState, at_boot: bool) {
 }
 
 pub fn spawn_all(state: AppState) {
+    tokio::spawn(crate::capture::sweep(state.clone()));
     tokio::spawn(watchdog(state.clone()));
     tokio::spawn(budget_sweeper(state.clone()));
     tokio::spawn(approval_expiry(state.clone()));

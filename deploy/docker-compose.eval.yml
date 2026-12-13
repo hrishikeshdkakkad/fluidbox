@@ -111,6 +111,7 @@ services:
       # container: workspace dirs under it are bind-mounted into sandbox
       # containers by the HOST daemon, which resolves host paths.
       FLUIDBOX_DATA_DIR: ${FLUIDBOX_EVAL_DATA:-/tmp/fluidbox-eval-data}
+      FLUIDBOX_COLLECTOR_IMAGE: ${FLUIDBOX_COLLECTOR_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-workspaced:latest}
       FLUIDBOX_SANDBOX_IMAGE: ${FLUIDBOX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-sandbox-runner:latest}
       FLUIDBOX_CODEX_SANDBOX_IMAGE: ${FLUIDBOX_CODEX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-codex-runner:latest}
     volumes:
@@ -138,6 +139,10 @@ services:
 
   # Pull-only entries (never started): `--profile runners pull` fetches the
   # runner images the server will spawn as sibling containers.
+  workspaced:
+    image: ${FLUIDBOX_COLLECTOR_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-workspaced:latest}
+    profiles: ["runners"]
+
   sandbox-runner:
     image: ${FLUIDBOX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-sandbox-runner:latest}
     profiles: ["runners"]

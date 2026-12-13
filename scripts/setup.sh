@@ -108,6 +108,8 @@ esac
 say "dashboard dependencies"
 (cd "$ROOT/apps/web" && pnpm install)
 
+say "isolated workspace collector"
+docker build -t "${FLUIDBOX_COLLECTOR_IMAGE:-fluidbox-workspaced:dev}" -f "$ROOT/deploy/workspaced.Dockerfile" "$ROOT"
 say "sandbox runner image"
 sandbox_image=$(env_get "$ENV" FLUIDBOX_SANDBOX_IMAGE); sandbox_image=${sandbox_image:-fluidbox-sandbox-runner:dev}
 if docker image inspect "$sandbox_image" >/dev/null 2>&1; then

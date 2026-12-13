@@ -1646,10 +1646,14 @@ dependencies = [
  "clap",
  "dotenvy",
  "futures",
+ "hex",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1657,10 +1661,12 @@ name = "fluidbox-core"
 version = "0.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "chrono-tz",
  "cron",
  "fluidbox-obs",
+ "futures",
  "globset",
  "hex",
  "jsonschema",
@@ -1728,15 +1734,19 @@ name = "fluidbox-provider"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "async-trait",
  "bollard",
+ "bytes",
  "chrono",
  "fluidbox-core",
  "fluidbox-obs",
  "fluidbox-workspace",
  "futures",
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1748,7 +1758,9 @@ name = "fluidbox-provider-k8s"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "async-trait",
+ "bytes",
  "chrono",
  "fluidbox-core",
  "fluidbox-obs",
@@ -1805,6 +1817,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tower",
  "tower-http 0.7.0",
  "tracing",
@@ -1826,8 +1839,12 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
  "sha2 0.11.0",
  "tar",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -3876,15 +3893,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.4"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.0",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

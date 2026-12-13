@@ -35,12 +35,13 @@ pub mod netgrant;
 pub mod netpol;
 
 use config::K8sConfig;
+use fluidbox_core::traits::{OutputStream, Representation};
 use fluidbox_obs::field::error_kind as EK;
 use manifest::{
     build_pod, build_secret, object_name, COLLECTOR_CONTAINER, LABEL_MANAGED, LABEL_SESSION,
     RUNNER_CONTAINER,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The provider's runtime name, public so the server can ask "is the active
 /// provider this one" (e.g. when deciding whether to freeze
@@ -72,10 +73,6 @@ pub struct KubernetesProvider {
     enforcer: Option<std::sync::Arc<crate::enforcer::CiliumNetworkEnforcer>>,
     cfg: K8sConfig,
     namespace: String,
-    /// The control plane's data dir: pre-launch collection (no pod ever
-    /// existed) falls back to the locally-materialized workspace here, the
-    /// same transport Docker always uses (L9 parity).
-    data_dir: PathBuf,
 }
 
 impl KubernetesProvider {
@@ -147,7 +144,7 @@ impl KubernetesProvider {
         Ok(me)
     }
 
-    pub fn with_client(client: Client, cfg: K8sConfig, data_dir: PathBuf) -> Self {
+    pub fn with_client(client: Client, cfg: K8sConfig, _data_dir: PathBuf) -> Self {
         let namespace = cfg.namespace.clone();
         Self {
             pods: Api::namespaced(client.clone(), &namespace),
@@ -158,7 +155,6 @@ impl KubernetesProvider {
             enforcer: None,
             cfg,
             namespace,
-            data_dir,
         }
     }
 
@@ -585,6 +581,23 @@ impl ExecutionProvider for KubernetesProvider {
                         workload_addrs = pod_workload_addrs(&pod);
                         break;
                     }
+                    SandboxStatus::Terminated { .. }
+                        if pod
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.container_statuses.as_ref())
+                            .is_some_and(|cs| {
+                                cs.iter().any(|c| {
+                                    c.name == RUNNER_CONTAINER
+                                        && c.state.as_ref().is_some_and(|s| s.terminated.is_some())
+                                })
+                            }) =>
+                    {
+                        // A short runner can finish between polls. Its
+                        // collector and output volume are still live.
+                        workload_addrs = pod_workload_addrs(&pod);
+                        break;
+                    }
                     SandboxStatus::Terminated { exit_code, reason } => {
                         let _ = self.delete_pod(&name, Some(&uid)).await;
                         return Err(ProviderError::Other(format!(
@@ -648,71 +661,68 @@ impl ExecutionProvider for KubernetesProvider {
         }
     }
 
+    async fn output_stream(
+        &self,
+        handle: &SandboxHandle,
+        ctx: &CollectContext,
+        view: Representation,
+        skip: u64,
+    ) -> Result<OutputStream, ProviderError> {
+        use tokio::io::AsyncReadExt;
+        self.verify_source(handle, ctx.session_id).await?;
+        let ap = AttachParams::default()
+            .container(COLLECTOR_CONTAINER)
+            .stdout(true)
+            .stderr(false);
+        let mut proc = self
+            .pods
+            .exec(
+                &handle.external_id,
+                vec!["workspaced", view.command(), &skip.to_string()],
+                &ap,
+            )
+            .await
+            .map_err(map_err)?;
+        // Exec is name-addressed. Check the UID again after upgrading
+        // before accepting a single byte from the new connection.
+        self.verify_source(handle, ctx.session_id).await?;
+        let mut stdout = proc
+            .stdout()
+            .ok_or_else(|| map_err("collector missing stdout"))?;
+        let status = proc
+            .take_status()
+            .ok_or_else(|| map_err("collector missing status"))?;
+        Ok(Box::pin(async_stream::try_stream! {
+            let mut buf = vec![0; 64 * 1024];
+            loop {
+                let n = stdout.read(&mut buf).await.map_err(map_err)?;
+                if n == 0 {
+                    break;
+                }
+                yield bytes::Bytes::copy_from_slice(&buf[..n]);
+            }
+            let success = status.await.and_then(|s| s.status).as_deref() == Some("Success");
+            proc.join().await.map_err(map_err)?;
+            if !success {
+                Err(map_err("collector failure"))?;
+            }
+        }))
+    }
+
     async fn collect_artifacts(
         &self,
         handle: Option<&SandboxHandle>,
         ctx: &CollectContext,
     ) -> Result<CollectedArtifacts, ProviderError> {
-        let Some(handle) = handle else {
-            // No handle recorded. Two very different cases hide here (L9,
-            // review round 2):
-            //  (a) the crash window between provision() succeeding and the
-            //      handle landing — a pod EXISTS and its worktree is the
-            //      run's real output. Collect from it, never from the
-            //      control-plane copy (which would record a false
-            //      "(no changes)" over real agent work).
-            //  (b) the pod NEVER existed (pre-launch failure) — the
-            //      control-plane copy IS authoritative; collect it exactly
-            //      like the host-dir provider does ("(no changes)", not
-            //      artifact_missing noise).
-            // Distinguish by looking for the deterministically-named pod.
-            let name = object_name(ctx.session_id);
-            match self.pods.get_opt(&name).await {
-                Ok(Some(pod)) => {
-                    // A pod under this session's deterministic name EXISTS.
-                    // Label match → it is ours: collect its worktree. Label
-                    // missing/mismatched → we cannot prove whose it is, and
-                    // the local fallback could contradict its real worktree —
-                    // record Missing honestly instead of guessing.
-                    if pod.labels().get(LABEL_SESSION).map(String::as_str)
-                        == Some(ctx.session_id.to_string().as_str())
-                    {
-                        return self.collect_via_exec(&name).await;
-                    }
-                    return Ok(CollectedArtifacts::Missing {
-                        reason: format!(
-                            "pod {name} exists without this session's label — refusing to guess"
-                        ),
-                    });
-                }
-                Ok(None) => {
-                    // VERIFIED absence: no pod ever survived to run, so the
-                    // control-plane copy is authoritative (Docker parity).
-                    let data_dir = self.data_dir.clone();
-                    let ctx = ctx.clone();
-                    return tokio::task::spawn_blocking(move || {
-                        collect_from_workspace(&data_dir, &ctx)
-                    })
-                    .await
-                    .map_err(|e| ProviderError::Other(format!("collection task panicked: {e}")));
-                }
-                // Cannot tell whether a pod exists — never guess with a
-                // local diff that could contradict the pod's real worktree.
-                Err(e) => return Err(map_err(e)),
-            }
-        };
-        // L10 defense-in-depth: the pod behind this name must still be OUR
-        // object before we exec into it — `state()` UID-guards and maps a
-        // mismatched/absent pod to Unknown.
-        if let Ok(SandboxStatus::Unknown { reason }) = self.state(handle).await {
+        let Some(h) = handle else {
             return Ok(CollectedArtifacts::Missing {
-                reason: format!(
-                    "pod identity unverified before collection: {}",
-                    reason.unwrap_or_else(|| "unknown".into())
-                ),
+                reason: "no_verified_runner".into(),
             });
-        }
-        self.collect_via_exec(&handle.external_id).await
+        };
+        self.verify_source(h, ctx.session_id).await?;
+        let result = self.collect_via_exec(&h.external_id).await?;
+        self.verify_source(h, ctx.session_id).await?;
+        Ok(result)
     }
 
     async fn terminate(&self, handle: &SandboxHandle) -> Result<(), ProviderError> {
@@ -802,6 +812,35 @@ impl ExecutionProvider for KubernetesProvider {
 }
 
 impl KubernetesProvider {
+    async fn verify_source(&self, h: &SandboxHandle, sid: Uuid) -> Result<(), ProviderError> {
+        if h.runtime != RUNTIME
+            || h.external_id != object_name(sid)
+            || h.attrs["namespace"].as_str() != Some(self.namespace.as_str())
+            || self.handle_uid(h).is_none()
+        {
+            return Err(map_err("invalid collector identity"));
+        }
+        let pod = self.pods.get(&h.external_id).await.map_err(map_err)?;
+        if pod.metadata.uid.as_deref() != self.handle_uid(h)
+            || pod.labels().get(LABEL_SESSION) != Some(&sid.to_string())
+            || pod.labels().get(LABEL_MANAGED).map(String::as_str) != Some("true")
+            || !matches!(runner_status(&pod), SandboxStatus::Terminated { .. })
+            || !pod
+                .status
+                .as_ref()
+                .and_then(|s| s.container_statuses.as_ref())
+                .is_some_and(|cs| {
+                    cs.iter().any(|c| {
+                        c.name == RUNNER_CONTAINER
+                            && c.state.as_ref().is_some_and(|s| s.terminated.is_some())
+                    })
+                })
+        {
+            return Err(map_err("unverified collector or runner exit"));
+        }
+        Ok(())
+    }
+
     /// The exec collection path: compute the diff in the collector container,
     /// then stream the finished file with resume. Shared by the normal
     /// handle-carrying path and the discovered-pod path (L9).
@@ -962,7 +1001,12 @@ fn parse_collected(raw: &[u8]) -> CollectedArtifacts {
                 };
             };
             let expected_sha = field("sha256").unwrap_or("").to_string();
-            let truncated = field("truncated") == Some("true");
+            if field("truncated") != Some("false") || std::str::from_utf8(body).is_err() {
+                return CollectedArtifacts::Missing {
+                    reason: "no complete text patch".into(),
+                };
+            }
+            let truncated = false;
 
             // Integrity: length first (cheap), then digest. Either mismatch
             // means the stored file and the received stream disagree — fail
@@ -1024,34 +1068,6 @@ fn stream_target(raw: &[u8]) -> Option<(usize, u64)> {
     }
     let bytes = field("bytes")?.parse::<u64>().ok()?;
     Some((nl + 1, bytes))
-}
-
-/// Collect from the CONTROL-PLANE copy of the workspace — the same transport
-/// (and the same shared collection engine) the Docker provider always uses.
-/// Only correct when no pod ever consumed/mutated anything, i.e. the
-/// no-handle pre-launch path (L9).
-fn collect_from_workspace(data_dir: &Path, ctx: &CollectContext) -> CollectedArtifacts {
-    let root = fluidbox_workspace::session_workspace_root(data_dir, ctx.session_id);
-    match fluidbox_workspace::collect_diff(
-        &root,
-        ctx.base_commit.as_deref(),
-        &fluidbox_workspace::DiffCaps::default(),
-    ) {
-        fluidbox_workspace::CollectionOutcome::Diff(d) => {
-            CollectedArtifacts::Collected(vec![CollectedArtifact {
-                kind: "diff".into(),
-                name: "changes.patch".into(),
-                content: d.patch,
-                content_type: "text/x-diff".into(),
-                truncated: d.truncated,
-                sha256: d.sha256,
-                bytes: d.bytes,
-            }])
-        }
-        fluidbox_workspace::CollectionOutcome::Missing { reason } => {
-            CollectedArtifacts::Missing { reason }
-        }
-    }
 }
 
 /// Build a Pod ObjectMeta helper (kept for symmetry / future adoption code).
@@ -1356,46 +1372,8 @@ mod tests {
     }
 
     #[test]
-    fn no_handle_collects_the_local_workspace_like_docker() {
-        // L9: a pre-launch failure with a materialized workspace must yield
-        // the same "(no changes)" a Docker run records — the control-plane
-        // copy is authoritative (no pod ever existed), not artifact noise.
-        let tmp = std::env::temp_dir().join(format!("fbx-k8s-l9-{}", Uuid::now_v7()));
-        let src = tmp.join("src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("a.txt"), "hello\n").unwrap();
-        let data_dir = tmp.join("data");
-        let session_id = Uuid::now_v7();
-        let ws = fluidbox_workspace::materialize_local(&data_dir, session_id, &src).unwrap();
-
-        let ctx = CollectContext {
-            session_id,
-            base_commit: ws.base_commit.clone(),
-        };
-        match collect_from_workspace(&data_dir, &ctx) {
-            CollectedArtifacts::Collected(arts) => {
-                assert_eq!(arts.len(), 1);
-                assert_eq!(arts[0].kind, "diff");
-                assert!(
-                    arts[0].content.is_empty(),
-                    "untouched workspace must diff empty, got: {}",
-                    arts[0].content
-                );
-            }
-            CollectedArtifacts::Missing { reason } => panic!("unexpected missing: {reason}"),
-        }
-
-        // Never-materialized workspace stays Missing (suppressed upstream by
-        // expected_diff=false).
-        let ctx2 = CollectContext {
-            session_id: Uuid::now_v7(),
-            base_commit: None,
-        };
-        assert!(matches!(
-            collect_from_workspace(&data_dir, &ctx2),
-            CollectedArtifacts::Missing { .. }
-        ));
-        std::fs::remove_dir_all(&tmp).ok();
+    fn no_local_git_fallback() {
+        assert!(!include_str!("lib.rs").contains(concat!("fluidbox_workspace::", "collect_diff")));
     }
 
     fn diff_sha(body: &[u8]) -> String {
@@ -1465,17 +1443,13 @@ mod tests {
         }
     }
 
-    /// A body carrying invalid UTF-8 must still verify byte-exactly (the
-    /// digest is over raw bytes, not a lossy string).
     #[test]
-    fn parse_verifies_non_utf8_body_byte_exactly() {
-        let body: &[u8] = &[b'+', 0xff, 0xfe, b'\n'];
-        match parse_collected(&framed(body, false)) {
-            CollectedArtifacts::Collected(a) => {
-                assert_eq!(a[0].bytes, body.len() as u64);
-                assert_eq!(a[0].sha256, diff_sha(body));
-            }
-            _ => panic!("expected collected"),
+    fn refuses_lossy_and_truncated_patches() {
+        for data in [framed(&[0xff], false), framed(b"partial", true)] {
+            assert!(matches!(
+                parse_collected(&data),
+                CollectedArtifacts::Missing { .. }
+            ));
         }
     }
 

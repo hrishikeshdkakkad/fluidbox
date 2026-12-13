@@ -17,3 +17,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 dotenvy.workspace = true
+rustix = { version = "1.1.6", features = ["fs"] }
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true

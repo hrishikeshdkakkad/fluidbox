@@ -488,6 +488,130 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/sessions/{id}/outputs:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: listWorkspaceOutputs
+      summary: Page through private workspace entries
+      description: |
+        Requires run visibility and either the invoking user or a tenant operator.
+        The manifest includes sensitive ignored files and Git metadata. A page
+        contains metadata only. Use the returned next cursor until it is null.
+      tags: [Runs]
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - in: query
+          name: limit
+          description: Page size, clamped to 1 through 250.
+          schema: { type: integer, default: 100 }
+      responses:
+        '200':
+          description: Current capture and patch status, with published entries if available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [views, review, entries, next]
+                properties:
+                  views:
+                    type: array
+                    items: { $ref: '#/components/schemas/OutputView' }
+                  review:
+                    type: string
+                    enum: [missing_capture, incomplete_capture, expired, pending, no_git_changes, full_patch, diff_unavailable]
+                  entries:
+                    type: array
+                    items: { $ref: '#/components/schemas/OutputEntry' }
+                  next:
+                    type: [string, 'null']
+        '400':
+          description: Invalid cursor or page size.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteWorkspaceOutputs
+      summary: Revoke a finished run's private workspace and patch
+      description: Requires the same access as listing. Physical storage reclamation is asynchronous. Legacy artifacts remain.
+      tags: [Runs]
+      responses:
+        '204':
+          description: Revoked or already absent.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The session is still active.
+
+  /v1/sessions/{id}/outputs/{entry}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/OutputId'
+    get:
+      operationId: getWorkspaceOutput
+      summary: Read private file or patch metadata
+      tags: [Runs]
+      responses:
+        '200':
+          description: A single published entry or a complete Git patch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutputEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/sessions/{id}/outputs/{entry}/content:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/OutputId'
+    get:
+      operationId: downloadWorkspaceOutput
+      summary: Download original bytes or a single byte range
+      description: |
+        Only readable regular files and complete patches have bodies. Verify the
+        whole-file SHA-256 after resuming. Treat an interrupted body as incomplete.
+      tags: [Runs]
+      parameters:
+        - in: header
+          name: Range
+          description: One byte range, including open-ended or suffix ranges.
+          schema: { type: string, example: bytes=1048576- }
+      responses:
+        '200':
+          description: Complete attachment.
+          headers:
+            Accept-Ranges: { schema: { type: string, example: bytes } }
+            ETag: { schema: { type: string } }
+            X-Content-SHA256: { schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '206':
+          description: Partial attachment. The digest covers the complete file.
+          headers:
+            Content-Range: { schema: { type: string } }
+            ETag: { schema: { type: string } }
+            X-Content-SHA256: { schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '416':
+          description: Invalid or unsatisfiable range.
+          headers:
+            Content-Range: { schema: { type: string } }
+
   /v1/sessions/{id}/artifacts:
     parameters:
       - $ref: '#/components/parameters/SessionId'
@@ -504,6 +628,13 @@ paths:
               schema:
                 type: object
                 properties:
+                  workspace:
+                    type: object
+                    description: Capture, patch and review status without private file metadata.
+                    properties:
+                      capture: { type: string }
+                      patch: { type: string }
+                      review: { type: string }
                   artifacts:
                     type: array
                     items:
@@ -3835,6 +3966,12 @@ components:
         `ANTHROPIC_API_KEY`.
 
   parameters:
+    OutputId:
+      name: entry
+      in: path
+      required: true
+      description: Opaque entry ID or the UUID of the patch view in this run.
+      schema: { type: string }
     SessionId:
       name: id
       in: path
@@ -4464,6 +4601,35 @@ components:
           enum: [budget, capability, binding, schema, trust_tier, policy, approval]
         reason:
           type: string
+
+    OutputView:
+      type: object
+      required: [id, representation, status, verified, bytes]
+      properties:
+        id: { type: string, format: uuid }
+        representation: { type: string, enum: [capture, patch] }
+        status: { type: string, enum: [pending, in_progress, complete, incomplete, failed, expired] }
+        verified: { type: integer, format: int64, description: Number of durable blocks. }
+        bytes: { type: integer, format: int64, description: Published representation length including any manifest framing. }
+        sha256: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+        expires_at: { type: [string, 'null'], format: date-time }
+
+    OutputEntry:
+      type: object
+      required: [id, kind, size]
+      properties:
+        id: { type: string }
+        parent: { type: string, description: Parent entry ID or an empty string at the root. }
+        name: { type: string, description: UTF-8 component when representable. }
+        name_hex: { type: string, description: Exact component bytes in hex. }
+        mode: { type: integer, description: Unix permission bits. }
+        kind: { type: string, enum: [file, directory, symlink, socket, fifo, character, block, unknown] }
+        size: { type: integer, format: int64 }
+        sha256: { type: string }
+        target_hex: { type: [string, 'null'] }
+        error: { type: [integer, 'null'], description: Collector errno or -1 for an unclassified read failure. }
+        change: { type: string, enum: [added, modified, unchanged, deleted] }
 
     Artifact:
       type: object

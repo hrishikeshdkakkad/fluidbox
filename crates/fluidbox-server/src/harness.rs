@@ -269,6 +269,7 @@ mod tests {
             internal_service: None,
             internal_service_namespace: None,
             max_archive_bytes: 2 * 1024 * 1024 * 1024,
+            output_retention_secs: 604800,
             archive_ttl_secs: 24 * 3600,
             require_sso: false,
             trust_forwarded_for: false,

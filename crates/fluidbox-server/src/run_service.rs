@@ -491,6 +491,7 @@ pub async fn create_run(
     let approval_ttl_secs = policy.approvals.default_ttl_secs;
 
     let run_spec = RunSpec {
+        private_snapshot_v1_retention_secs: Some(state.cfg.output_retention_secs),
         agent_id: agent.id,
         agent_revision_id: rev.id,
         agent_name: agent.name.clone(),

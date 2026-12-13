@@ -1,7 +1,12 @@
 //! `workspaced` — the fluidbox in-pod workspace collector (design 2026-07-15).
 //!
-//! One tiny binary, four subcommands, run inside the sandbox Pod's
-//! collector/init containers:
+//! Docker workers and Kubernetes init and collector containers share the
+//! snapshot protocol. The other commands support init and legacy sessions.
+//!
+//!   workspaced index   — write metadata and digests before launch.
+//!   workspaced capture — emit both trees and final bodies in resumable frames.
+//!   workspaced patch   — independently frame a complete binary Git patch.
+//!   workspaced review  — length- and digest-checked legacy Docker text view.
 //!
 //!   workspaced init    — pull the immutable archive from the control plane,
 //!                        verify size+digest, unpack into /workspace with the
@@ -47,7 +52,9 @@ fn collector_dir() -> PathBuf {
 }
 
 fn baseline_dir() -> PathBuf {
-    collector_dir().join("baseline")
+    env("FLUIDBOX_BASELINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| collector_dir().join("baseline"))
 }
 
 fn out_file() -> PathBuf {
@@ -58,11 +65,14 @@ fn main() -> ExitCode {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     let result = match cmd.as_str() {
         "init" => cmd_init(),
+        "index" => initial(&mut std::io::stdout().lock()).map_err(|e| e.to_string()),
+        "capture" | "patch" => transfer(&cmd).map_err(|_| "workspace transfer failed".to_string()),
+        "review" => review(),
         "wait" => cmd_wait(),
         "diff" => cmd_diff(),
         "stream" => cmd_stream(),
         other => Err(format!(
-            "usage: workspaced <init|wait|diff|stream>; got '{other}'"
+            "usage: workspaced <init|index|capture|patch|review|wait|diff|stream>; got '{other}'"
         )),
     };
     match result {
@@ -133,8 +143,66 @@ fn cmd_init() -> Result<(), String> {
     }
 
     std::fs::remove_dir_all(&stage).ok();
+    let mut index = std::io::BufWriter::new(
+        std::fs::File::create(collector.join("initial")).map_err(|e| e.to_string())?,
+    );
+    initial(&mut index)
+        .and_then(|_| index.flush())
+        .map_err(|e| e.to_string())?;
     eprintln!("workspaced init: workspace ready");
     Ok(())
+}
+
+fn initial(out: &mut impl Write) -> std::io::Result<()> {
+    fluidbox_workspace::snapshot::tree(&workspace_dir(), &collector_dir(), true, out)
+}
+
+fn transfer(cmd: &str) -> std::io::Result<()> {
+    use fluidbox_workspace::snapshot::{tree, Frames};
+    let skip = std::env::args()
+        .nth(2)
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| std::io::Error::other("missing checkpoint"))?;
+    let mut frames = Frames::start(std::io::stdout().lock(), skip)?;
+    let dir = collector_dir();
+    if cmd == "capture" {
+        let index = env("FLUIDBOX_INDEX")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.join("initial"));
+        std::io::copy(&mut std::fs::File::open(index)?, &mut frames)?;
+        tree(&workspace_dir(), &dir, false, &mut frames)?;
+    } else {
+        let patch = dir.join("changes.patch");
+        let result = fluidbox_workspace::collect::patch_file(
+            &workspace_dir(),
+            &baseline_dir(),
+            &dir,
+            &patch,
+            env("FLUIDBOX_BASE_COMMIT").as_deref(),
+        );
+        result.map_err(std::io::Error::other)?;
+        std::io::copy(&mut std::fs::File::open(patch)?, &mut frames)?;
+    }
+    frames.finish()
+}
+
+fn review() -> Result<(), String> {
+    match collect_diff_at(
+        &workspace_dir(),
+        &baseline_dir(),
+        &collector_dir(),
+        env("FLUIDBOX_BASE_COMMIT").as_deref(),
+        &DiffCaps::default(),
+    ) {
+        CollectionOutcome::Diff(d) if !d.truncated => {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{} {}", d.bytes, d.sha256)
+                .and_then(|_| out.write_all(d.patch.as_bytes()))
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("no complete text view".into()),
+    }
 }
 
 /// Keep the collector container alive so the control plane can exec `diff` +

@@ -275,6 +275,11 @@ pub(super) fn log_committed_event(tenant: Uuid, env: &EventEnvelope, seq: i64) {
             ev!(info, mode = %mode, reason = %reason, "network grant revoked")
         }
 
+        EventBody::WorkspaceOutput {
+            representation,
+            status,
+            ..
+        } => ev!(info, representation=%representation,status=%status,"workspace output"),
         EventBody::ArtifactCollected {
             kind,
             name,

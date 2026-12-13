@@ -7,6 +7,8 @@ repository.workspace = true
 description = "fluidbox Kubernetes ExecutionProvider — one bare Pod per run via kube-rs"
 
 [dependencies]
+async-stream = "0.3"
+bytes.workspace = true
 fluidbox-core = { workspace = true }
 fluidbox-workspace = { workspace = true }
 async-trait = { workspace = true }

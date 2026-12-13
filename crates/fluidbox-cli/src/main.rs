@@ -1,5 +1,6 @@
 //! `fluidbox` — the CLI client for the control plane.
 
+mod outputs;
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
@@ -58,6 +59,23 @@ enum Cmd {
         /// Don't follow the timeline after starting.
         #[arg(long)]
         detach: bool,
+    },
+    /// Page through private workspace entries (JSON, no file bodies).
+    Outputs {
+        id: uuid::Uuid,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: u16,
+    },
+    /// Verify a private file or full patch and publish it without replacing anything.
+    Download {
+        id: uuid::Uuid,
+        entry: String,
+        #[arg(long)]
+        to: std::path::PathBuf,
+        #[arg(long)]
+        resume: bool,
     },
     /// List integration connections.
     Connections,
@@ -221,6 +239,25 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Cmd::Outputs { id, after, limit } => {
+            let after = after.unwrap_or_default();
+            anyhow::ensure!(
+                after.is_empty() || after.len() == 64 && hex::decode(&after).is_ok(),
+                "invalid cursor"
+            );
+            let v = client
+                .get(&format!(
+                    "/v1/sessions/{id}/outputs?after={after}&limit={limit}"
+                ))
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&v)?)
+        }
+        Cmd::Download {
+            id,
+            entry,
+            to,
+            resume,
+        } => outputs::download(&client, id, &entry, &to, resume).await?,
         Cmd::Get { id } => {
             let res = client.get(&format!("/v1/sessions/{id}")).await?;
             println!("{}", serde_json::to_string_pretty(&res)?);

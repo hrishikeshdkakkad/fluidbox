@@ -32,6 +32,9 @@ fi
 echo "building sandbox image $FLUIDBOX_SANDBOX_IMAGE"
 docker build -q -t "$FLUIDBOX_SANDBOX_IMAGE" \
   -f "$ROOT/images/sandbox-runner/Dockerfile" "$ROOT/images" >/dev/null || exit 1
+echo "building workspace collector"
+docker build -q -t "${FLUIDBOX_COLLECTOR_IMAGE:-fluidbox-workspaced:dev}" \
+  -f "$ROOT/deploy/workspaced.Dockerfile" "$ROOT" >/dev/null || exit 1
 echo "building server + cli"
 cargo build -q -p fluidbox-server -p fluidbox-cli || exit 1
 # The gateway only serves live model tiers. In no-live mode it is taken OFF

@@ -345,19 +345,23 @@ pub async fn stale_nonstarted_sessions(
     Ok(out)
 }
 
-/// Every persisted finalization intent, oldest first — the restart-recovery
-/// worklist. Status-blind BY DESIGN: an intent whose session is still ACTIVE
-/// is the crash-between-persist-and-transition window (the wind-down state
-/// never landed), and an intent whose session is already TERMINAL is cleanup
-/// still owed (reap, workspace/archive removal, delivery reconciliation).
-/// Both must be re-driven; the intent row is deleted only once nothing is
-/// owed, so this list self-drains.
+/// Driver heartbeats use this same stale window as claim_finalization.
+pub const FINALIZE_CLAIM_STALE_SECS: i64 = 420;
+
+/// A bounded page of claimable intents, regardless of session status.
+/// Active sessions may have crashed just after intent persistence, and
+/// terminal sessions can still owe cleanup. Prioritize fewer attempts to
+/// avoid repeatedly offering only the same deferred rows.
 pub async fn pending_finalizations(pool: &PgPool) -> sqlx::Result<Vec<Uuid>> {
     let mut tx = crate::worker_tx(pool).await?;
-    let rows: Vec<(Uuid,)> =
-        sqlx::query_as("select session_id from session_finalizations order by created_at asc")
-            .fetch_all(&mut *tx)
-            .await?;
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "select session_id from session_finalizations
+            where claimed_at is null or claimed_at < now() - make_interval(secs => $1)
+            order by attempts, created_at, session_id limit 128",
+    )
+    .bind(FINALIZE_CLAIM_STALE_SECS as f64)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
@@ -1459,3 +1463,6 @@ pub async fn delete_global_registration(pool: &PgPool, id: Uuid) -> sqlx::Result
     crate::delete_client_registration(&mut *tx, id).await?;
     tx.commit().await
 }
+
+mod reclamation;
+pub use reclamation::{confirm_output_removal, expired_output_blocks};

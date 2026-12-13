@@ -11,6 +11,8 @@ license.workspace = true
 test-provider = []
 
 [dependencies]
+async-stream = "0.3"
+bytes.workspace = true
 fluidbox-core.workspace = true
 fluidbox-workspace.workspace = true
 bollard.workspace = true
@@ -25,3 +27,5 @@ fluidbox-obs.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
 futures.workspace = true
+sha2.workspace = true
+hex.workspace = true
