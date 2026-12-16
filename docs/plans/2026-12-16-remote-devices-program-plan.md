@@ -103,7 +103,7 @@ This repository already runs large features this way; the device feature uses th
 | Question | Where the answer lives |
 |---|---|
 | What is the plan, and what does done mean? | This document |
-| What is happening now? | One **epic issue**, and one **issue per phase** whose checklist is the live status, all labelled `remote-devices` |
+| What is happening now? | The **epic, #242**, and one **issue per phase** (#243–#250) whose checklist is the live status, all labelled `remote-devices` |
 | Why was it built this way? | The dated design docs in `docs/plans/` |
 | Is the phase really finished? | A dated acceptance write-up in `docs/reviews/` that someone else could reproduce |
 | What may we claim publicly? | `docs/release/claims-matrix.md` |
@@ -212,7 +212,7 @@ Runbooks, each exercised once before R2: many devices offline at once; a job tha
 | # | Decision | Needed by | Proposed |
 |---|---|---|---|
 | 1 | Confirm the prime-time thresholds in §1 | D1 | As written |
-| 2 | Where day-to-day tracking lives | Now | GitHub: an epic and phase issues, as for earlier features |
+| 2 | Where day-to-day tracking lives | **Decided 2026-12-16** | GitHub: epic #242 and its phase issues, as for earlier features |
 | 3 | Platform scope for prime time | D3 | macOS only; Windows as the first follow-on |
 | 4 | Does cancelling a run cancel the jobs it started? | D2 | Yes when a person cancels it; no when it completes or fails |
 | 5 | How long a job may wait for an offline device before starting | D2 | 15 minutes by default, per tool, never over 24 hours |
@@ -235,16 +235,18 @@ The M1 design doc's §11 carries the detail behind decisions 4–6.
 
 ---
 
-## Appendix — issues to open
+## Appendix — the issues
 
-Titles for the epic and its phase issues, ready to create once decision 2 is made. Each phase issue starts from that phase's row in §3 and the matching "what it must leave behind" rows, as a checklist.
+Opened 2026-12-16, labelled `remote-devices`. Each phase issue's checklist starts from that phase's row in §3 and the matching "what it must leave behind" rows.
 
-- **EPIC — Remote devices: governed execution on enrolled computers, to prime time**
-- D0 — Foundation: merge M0, inert by default
-- D1 — Parallel and honest: concurrent client, busy vs offline, presence, single-replica guard
-- D2 — Durable jobs: outlive the run, survive restarts, continue on completion
-- D3 — Real machines: enrollment codes, signed package, keychain, version policy
-- D4 — Fleet: groups, fan-out, fleet-wide subscriptions, fleet view
-- D5 — Hosted readiness: metrics, runbooks, load and soak, security review, go/no-go
-- D6 — Pilot and launch: R1 to R4
-- DX — First change tool (gated; not part of prime time)
+| Issue | Phase |
+|---|---|
+| #242 | **EPIC** — remote devices: governed execution on enrolled computers, to prime time |
+| #243 | D0 — foundation: merge M0, inert by default |
+| #244 | D1 — parallel and honest: concurrent client, busy vs offline, single-replica guard |
+| #245 | D2 — durable jobs: outlive the run, survive restarts, continue on completion |
+| #246 | D3 — real machines: enrollment codes, signed package, keychain, version policy |
+| #247 | D4 — fleet: groups, fan-out, fleet-wide subscriptions, fleet view |
+| #248 | D5 — hosted readiness: metrics, runbooks, load and soak, security review, go/no-go |
+| #249 | D6 — pilot and launch: R1 to R4 |
+| #250 | DX — first change tool (gated; not part of prime time) |
