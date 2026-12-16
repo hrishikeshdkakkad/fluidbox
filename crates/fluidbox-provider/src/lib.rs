@@ -2,12 +2,14 @@
 //! trait-v2 implementation and permanently-supported default backend.
 //!
 //! Sandboxes are plain containers, labelled so a boot-time sweep can reap
-//! orphans. The `SandboxHandle` persisted to the DB carries only the
-//! container id + network name, so the control plane can reattach after a
-//! restart. Workspace materialization is done control-plane-side (see
-//! `fluidbox_workspace`); the container only ever sees a copy bind-mounted at
-//! /workspace. Diff collection runs against the PRISTINE baseline via the
-//! shared `fluidbox-workspace` engine — never against the agent's `.git`.
+//! orphans — and labelled with a SCOPE, so the sweep of one control plane never
+//! judges the sandboxes of another (see [`SCOPE_ENV`]). The `SandboxHandle`
+//! persisted to the DB carries only the container id + network name, so the
+//! control plane can reattach after a restart. Workspace materialization is
+//! done control-plane-side (see `fluidbox_workspace`); the container only ever
+//! sees a copy bind-mounted at /workspace. Diff collection runs against the
+//! PRISTINE baseline via the shared `fluidbox-workspace` engine — never against
+//! the agent's `.git`.
 
 /// The queue/lifecycle test double (design 2026-08-23 §12). Feature-gated so a
 /// release build cannot select it — see [`null`] for why that matters.
@@ -39,8 +41,94 @@ pub use fluidbox_workspace as workspace;
 const SESSION_LABEL: &str = "fluidbox.session";
 const MANAGED_LABEL: &str = "fluidbox.managed";
 
+/// Names this deployment's sandbox scope — the VALUE of the `fluidbox.managed`
+/// label on every container it creates, and the only value `list_managed`
+/// asks the daemon for.
+///
+/// Why it exists: the reaper (`workers.rs`) terminates any managed sandbox
+/// whose session is not in ITS database. That judgement is only sound for
+/// sandboxes this deployment created. Two control planes on one Docker daemon
+/// with different databases — `just demo` beside `just dev`, any hermetic e2e
+/// beside either — each saw the other's containers, found no session row, and
+/// reaped them within one 60 s reconcile tick. A scope makes "mine" a fact the
+/// daemon can filter on instead of something inferred from a failed lookup.
+///
+/// Why an explicit name rather than something derived from the database: the
+/// identity has to outlive the database. `Missing session ⇒ orphan` exists to
+/// clean up after a database that was reset or restored, and an id derived
+/// from the database changes at exactly that moment — hiding the strays the
+/// rule exists to reap. One scope per DATABASE is the operator's contract:
+/// replicas sharing a database share a scope, anything else gets its own.
+pub const SCOPE_ENV: &str = "FLUIDBOX_SANDBOX_SCOPE";
+
+/// The scope of a deployment that configures none. It is also, deliberately,
+/// the value every sandbox carried before scopes existed (`fluidbox.managed=1`),
+/// so an unconfigured deployment stamps and filters byte-for-byte as it always
+/// did and an upgrade orphans nothing.
+const DEFAULT_SCOPE: &str = "1";
+
+/// Longest accepted scope — a DNS label's length, so the same name is usable
+/// anywhere else a deployment needs one.
+const MAX_SCOPE_LEN: usize = 63;
+
+/// Resolve a configured scope. Unset or blank means [`DEFAULT_SCOPE`].
+///
+/// A malformed value is an ERROR, never a fallback: falling back would put the
+/// control plane back in the shared default scope without saying so, which is
+/// the exact failure the knob exists to prevent. The alphabet is the subset
+/// that needs no quoting in a Docker `label=key=value` filter or a shell line.
+fn parse_scope(raw: Option<&str>) -> Result<String, String> {
+    let scope = raw.map(str::trim).unwrap_or_default();
+    if scope.is_empty() {
+        return Ok(DEFAULT_SCOPE.to_string());
+    }
+    let well_formed = scope.len() <= MAX_SCOPE_LEN
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !well_formed {
+        return Err(format!(
+            "{SCOPE_ENV}='{scope}' is not a valid sandbox scope: use 1-{MAX_SCOPE_LEN} characters \
+             from [A-Za-z0-9._-]"
+        ));
+    }
+    Ok(scope.to_string())
+}
+
+/// The labels stamped on a sandbox at creation.
+fn sandbox_labels(scope: &str, session_id: Uuid) -> HashMap<String, String> {
+    HashMap::from([
+        (SESSION_LABEL.to_string(), session_id.to_string()),
+        (MANAGED_LABEL.to_string(), scope.to_string()),
+    ])
+}
+
+/// The daemon-side list filter. Docker matches `label=key=value` EXACTLY, so
+/// the daemon returns this scope's containers and no other scope's.
+fn managed_filter(scope: &str) -> String {
+    format!("{MANAGED_LABEL}={scope}")
+}
+
+/// The session a listed container belongs to — `None` unless the container is
+/// in `scope` and names a parseable session.
+///
+/// The scope is re-checked here although the daemon already filtered on it: an
+/// entry in `list_managed`'s result is a licence to terminate, so ownership is
+/// decided from the labels in hand rather than trusted to how a daemon (or a
+/// Docker-compatible one) happens to interpret a filter.
+fn owned_session(labels: &HashMap<String, String>, scope: &str) -> Option<Uuid> {
+    if labels.get(MANAGED_LABEL).map(String::as_str) != Some(scope) {
+        return None;
+    }
+    labels
+        .get(SESSION_LABEL)
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
 pub struct DockerProvider {
     docker: Docker,
+    /// This deployment's sandbox scope (see [`SCOPE_ENV`]).
+    scope: String,
     /// `<data_dir>/workspaces` root, so `collect_artifacts` can find each
     /// session's pristine baseline + worktree (Docker's collection transport
     /// is the host dir, not `pods/exec`).
@@ -48,9 +136,24 @@ pub struct DockerProvider {
 }
 
 impl DockerProvider {
+    /// Connect to the local daemon in the scope named by [`SCOPE_ENV`].
     pub fn connect(data_dir: PathBuf) -> anyhow::Result<Self> {
+        let scope =
+            parse_scope(std::env::var(SCOPE_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        // Silent on the default so an unconfigured boot logs what it always did.
+        if scope != DEFAULT_SCOPE {
+            tracing::info!(
+                provider = "docker",
+                scope = %scope,
+                "sandboxes are scoped: this control plane lists and reaps only its own"
+            );
+        }
         let docker = Docker::connect_with_local_defaults()?;
-        Ok(Self { docker, data_dir })
+        Ok(Self {
+            docker,
+            scope,
+            data_dir,
+        })
     }
 
     pub async fn ping(&self) -> anyhow::Result<()> {
@@ -137,9 +240,7 @@ impl ExecutionProvider for DockerProvider {
         // is a hardened-provider property only.
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
 
-        let mut labels = HashMap::new();
-        labels.insert(SESSION_LABEL.to_string(), spec.session_id.to_string());
-        labels.insert(MANAGED_LABEL.to_string(), "1".to_string());
+        let labels = sandbox_labels(&self.scope, spec.session_id);
 
         let mut binds = Vec::new();
         if let Some(dir) = &spec.workspace_host_dir {
@@ -311,7 +412,7 @@ impl ExecutionProvider for DockerProvider {
 
     async fn list_managed(&self) -> Result<Vec<(Uuid, SandboxHandle)>, ProviderError> {
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
-        filters.insert("label".to_string(), vec![format!("{MANAGED_LABEL}=1")]);
+        filters.insert("label".to_string(), vec![managed_filter(&self.scope)]);
         let opts = ListContainersOptionsBuilder::new()
             .all(true)
             .filters(&filters)
@@ -323,11 +424,7 @@ impl ExecutionProvider for DockerProvider {
             .map_err(map_err)?;
         let mut out = Vec::new();
         for c in containers {
-            let labels = c.labels.unwrap_or_default();
-            let Some(sid) = labels
-                .get(SESSION_LABEL)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
+            let Some(sid) = owned_session(&c.labels.unwrap_or_default(), &self.scope) else {
                 continue;
             };
             let net = c
@@ -353,5 +450,135 @@ impl ExecutionProvider for DockerProvider {
 
     fn runtime_name(&self) -> &'static str {
         "docker"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sid() -> Uuid {
+        Uuid::parse_str("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap()
+    }
+
+    /// The compatibility contract, pinned: a deployment that configures no
+    /// scope stamps and filters exactly what every release before scopes did.
+    /// If this changes, an upgrade stops seeing the sandboxes it already runs.
+    #[test]
+    fn an_unconfigured_deployment_is_byte_identical_to_the_pre_scope_labels() {
+        for unset in [None, Some(""), Some("   ")] {
+            assert_eq!(parse_scope(unset).unwrap(), "1", "{unset:?}");
+        }
+        let scope = parse_scope(None).unwrap();
+        assert_eq!(managed_filter(&scope), "fluidbox.managed=1");
+        assert_eq!(
+            sandbox_labels(&scope, sid()),
+            HashMap::from([
+                ("fluidbox.managed".to_string(), "1".to_string()),
+                ("fluidbox.session".to_string(), sid().to_string()),
+            ])
+        );
+    }
+
+    /// The bug this exists for: a second control plane must not be handed the
+    /// first one's sandbox — in either direction, including the default scope.
+    #[test]
+    fn a_sandbox_is_owned_by_its_own_scope_and_no_other() {
+        let demo = sandbox_labels("demo", sid());
+        let dev = sandbox_labels(DEFAULT_SCOPE, sid());
+
+        assert_eq!(owned_session(&demo, "demo"), Some(sid()));
+        assert_eq!(owned_session(&dev, DEFAULT_SCOPE), Some(sid()));
+
+        assert_eq!(
+            owned_session(&demo, DEFAULT_SCOPE),
+            None,
+            "default plane, scoped sandbox"
+        );
+        assert_eq!(
+            owned_session(&dev, "demo"),
+            None,
+            "scoped plane, default sandbox"
+        );
+        assert_eq!(
+            owned_session(&demo, "queue-live"),
+            None,
+            "two scoped planes"
+        );
+
+        // Exact, not prefix or case-folded: `dev` must not own `dev2`'s sandboxes.
+        for near in ["dem", "demo2", "Demo", "demo ", ""] {
+            assert_eq!(owned_session(&demo, near), None, "{near:?}");
+        }
+        // And each scope asks the daemon for a different thing.
+        assert_ne!(managed_filter("demo"), managed_filter(DEFAULT_SCOPE));
+        assert_eq!(managed_filter("demo"), "fluidbox.managed=demo");
+    }
+
+    /// `list_managed`'s result is a licence to terminate, so anything that is
+    /// not provably this scope's sandbox is not listed at all.
+    #[test]
+    fn a_container_that_is_not_provably_ours_is_never_listed() {
+        // No managed label: somebody else's container that merely has a session label.
+        let foreign = HashMap::from([(SESSION_LABEL.to_string(), sid().to_string())]);
+        assert_eq!(owned_session(&foreign, DEFAULT_SCOPE), None);
+        // Ours, but the session label is missing or is not a session id.
+        let mut ours = sandbox_labels("demo", sid());
+        ours.insert(SESSION_LABEL.to_string(), "not-a-uuid".to_string());
+        assert_eq!(owned_session(&ours, "demo"), None);
+        ours.remove(SESSION_LABEL);
+        assert_eq!(owned_session(&ours, "demo"), None);
+        assert_eq!(owned_session(&HashMap::new(), DEFAULT_SCOPE), None);
+    }
+
+    #[test]
+    fn a_configured_scope_is_taken_verbatim() {
+        for ok in [
+            "demo",
+            "queue-live",
+            "dev_2",
+            "a.b",
+            "1",
+            "A",
+            &"x".repeat(MAX_SCOPE_LEN),
+        ] {
+            assert_eq!(parse_scope(Some(ok)).unwrap(), ok);
+        }
+        assert_eq!(
+            parse_scope(Some("  demo\n")).unwrap(),
+            "demo",
+            "surrounding whitespace"
+        );
+    }
+
+    /// A malformed scope must stop the boot. Falling back to the default would
+    /// silently rejoin the shared scope — the failure the knob exists to prevent.
+    #[test]
+    fn a_malformed_scope_is_refused_not_defaulted() {
+        let too_long = "x".repeat(MAX_SCOPE_LEN + 1);
+        for bad in [
+            "a b", "a=b", "a,b", "a/b", "dév", "a\"b", "$(id)", &too_long,
+        ] {
+            let err = parse_scope(Some(bad)).expect_err(bad);
+            assert!(err.contains(SCOPE_ENV), "the error names the knob: {err}");
+        }
+    }
+
+    /// The helpers above are only a guarantee if the two production paths use
+    /// them. Pin that, so a hardcoded `=1` cannot quietly come back on one side
+    /// (stamping a scope `list_managed` does not ask for orphans every sandbox).
+    #[test]
+    fn provision_and_list_managed_both_go_through_the_scope() {
+        let src = include_str!("lib.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("sandbox_labels(&self.scope, spec.session_id)"));
+        assert!(prod.contains("managed_filter(&self.scope)"));
+        assert!(prod.contains("owned_session(&c.labels.unwrap_or_default(), &self.scope)"));
+        assert_eq!(
+            prod.matches("MANAGED_LABEL").count(),
+            // the const, `sandbox_labels`, `managed_filter`, `owned_session`
+            4,
+            "the managed label is written or read somewhere that bypasses the scope"
+        );
     }
 }
