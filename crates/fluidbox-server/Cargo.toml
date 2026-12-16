@@ -62,3 +62,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # request-log middleware is asserted on actual emitted bytes rather than on a
 # hand-built `Request`. Already in the tree (axum depends on it); dev-only here.
 tower = { version = "0.5", features = ["util"] }
+# Paused virtual time (`#[tokio::test(start_paused = true)]`) for the device
+# rendezvous timeout tests. A feature of a crate already in the tree, dev-only.
+tokio = { workspace = true, features = ["test-util"] }

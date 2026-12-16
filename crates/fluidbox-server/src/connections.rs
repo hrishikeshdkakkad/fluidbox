@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-fn sealer(state: &AppState) -> ApiResult<&Sealer> {
+pub(crate) fn sealer(state: &AppState) -> ApiResult<&Sealer> {
     state.sealer.as_ref().ok_or_else(|| {
         ApiError::BadRequest(
             "integration connections are disabled: set FLUIDBOX_CREDENTIAL_KEY (32-byte hex/base64) on the server".into(),
@@ -83,6 +83,14 @@ pub struct CreateConnection {
     /// member's private custody, allowed for any signed-in member).
     #[serde(default)]
     pub owner: Option<String>,
+    /// device flavor (`devices::enroll`): the capabilities this endpoint
+    /// advertises (default: the whole closed catalog), plus provenance only.
+    #[serde(default)]
+    pub capabilities: Option<Vec<String>>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub client_version: Option<String>,
 }
 
 /// Resolved ownership for a connection create: which owner the row is stamped
@@ -119,10 +127,10 @@ pub(crate) fn resolve_owner(
             })
         }
         "personal" => {
-            if provider == "github_app" {
-                return Err(ApiError::BadRequest(
-                    "github_app connections are organization custody and cannot be personal".into(),
-                ));
+            if provider == "github_app" || provider == fluidbox_core::device::DEVICE_PROVIDER {
+                return Err(ApiError::BadRequest(format!(
+                    "{provider} connections are organization custody and cannot be personal"
+                )));
             }
             if !rbac::can_create_personal_connection(principal) {
                 // The operator has no personal identity to own the row.
@@ -196,8 +204,11 @@ pub async fn create(
         "github" => create_github_pat(&state, scope, owner, req).await,
         "github_app" => create_github_app(&state, scope, owner, req).await,
         "mcp_http" => create_mcp_http(&state, scope, owner, req).await,
+        fluidbox_core::device::DEVICE_PROVIDER => {
+            crate::devices::enroll(&state, scope, owner, req).await
+        }
         other => Err(ApiError::BadRequest(format!(
-            "unsupported provider '{other}' (supported: github, github_app, mcp_http)"
+            "unsupported provider '{other}' (supported: github, github_app, mcp_http, device)"
         ))),
     }
 }
@@ -601,6 +612,9 @@ pub async fn revoke(
     state.metrics.connection_revocations.inc();
     // A cached installation/access token must not outlive the revocation.
     crate::oauth::invalidate_access(&state, row.id).await;
+    // A device's queued work resolves never-sent and its parked poll wakes
+    // (its next poll is then 401). A no-op for every other provider.
+    state.devices.disconnect(row.id);
     Ok(Json(json!({ "connection": row })))
 }
 
@@ -918,13 +932,15 @@ mod tests {
     #[test]
     fn github_app_refuses_personal_for_any_principal() {
         for p in [operator(), user(&["admin"]), user(&["owner"])] {
-            assert!(
-                matches!(
-                    resolve_owner(&p, "github_app", Some("personal")),
-                    Err(ApiError::BadRequest(_))
-                ),
-                "github_app must refuse personal"
-            );
+            for provider in ["github_app", "device"] {
+                assert!(
+                    matches!(
+                        resolve_owner(&p, provider, Some("personal")),
+                        Err(ApiError::BadRequest(_))
+                    ),
+                    "{provider} must refuse personal"
+                );
+            }
         }
         // github_app organization still works for an admin.
         let ctx = resolve_owner(&user(&["admin"]), "github_app", Some("organization"))

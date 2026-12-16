@@ -10,6 +10,7 @@ mod config;
 mod connections;
 mod connectors;
 mod deliveries;
+mod devices;
 mod dispatcher;
 mod egress;
 mod error;
@@ -477,6 +478,17 @@ async fn run() -> anyhow::Result<()> {
         );
     }
 
+    // Remote devices (design 2026-12-16 M0): inert unless FLUIDBOX_DEVICES=1.
+    let device_hub = devices::DeviceHub::new(devices::devices_enabled(
+        std::env::var("FLUIDBOX_DEVICES").ok().as_deref(),
+    ));
+    if device_hub.enabled {
+        tracing::info!(
+            "device endpoints enabled (FLUIDBOX_DEVICES=1); the device rendezvous is \
+             replica-local — run a single replica"
+        );
+    }
+
     let state: state::AppState = Arc::new(AppStateInner {
         netgrant_reverify_failures: Default::default(),
         tenant_id: seed.tenant_id,
@@ -514,6 +526,7 @@ async fn run() -> anyhow::Result<()> {
         reseal_running: std::sync::atomic::AtomicBool::new(false),
         reseal_status: tokio::sync::Mutex::new(reseal::ResealStatus::default()),
         metrics: metrics::Metrics::default(),
+        devices: device_hub,
         pool,
         cfg,
     });
@@ -742,7 +755,14 @@ async fn run() -> anyhow::Result<()> {
         .route("/triggers/{id}/rotate_token", post(triggers::rotate_token))
         .route("/triggers/{id}/invoke", post(triggers::invoke))
         .route("/triggers/{id}/run-now", post(triggers::run_now))
-        .route("/triggers/{id}/runs/{sid}", get(triggers::poll_run));
+        .route("/triggers/{id}/runs/{sid}", get(triggers::poll_run))
+        // Remote devices: the `fbx_dev_` bearer (checked against the device
+        // connection's sealed digest) is the auth; 404 unless FLUIDBOX_DEVICES=1.
+        .route("/devices/{id}/poll", post(devices::poll))
+        .route(
+            "/devices/{id}/operations/{op_id}/result",
+            post(devices::result),
+        );
 
     // The internal plane (runner contract, workspace archive, LLM facade).
     // internal::permission etc. extract SessionAuth themselves; the path {id}

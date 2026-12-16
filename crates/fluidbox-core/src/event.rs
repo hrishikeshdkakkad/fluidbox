@@ -293,6 +293,13 @@ impl<T> Redacted<T> {
 /// move while the rule does not, so the test fails instead of moving with it.
 pub const SESSION_TOKEN_PREFIX: &str = "fbx_sess_";
 
+/// The prefix every enrolled-device credential carries (`crate::device`). Same
+/// split as [`SESSION_TOKEN_PREFIX`]: enrollment mints from this constant, the
+/// redaction test derives its sample from it, and the Redactor's rule stays an
+/// independent literal — so a renamed prefix fails the test rather than
+/// quietly leaving device tokens unscrubbed.
+pub const DEVICE_TOKEN_PREFIX: &str = "fbx_dev_";
+
 /// Scrubs secret-shaped strings out of event payloads. Model prompts never
 /// reach the ledger at all (the facade streams bytes without persisting);
 /// this catches secrets that leak into tool summaries or agent text.
@@ -306,13 +313,13 @@ impl Default for Redactor {
             r"sk-ant-[A-Za-z0-9_\-]{8,}",   // Anthropic keys / oauth tokens
             r"sk-proj-[A-Za-z0-9_\-]{16,}", // OpenAI project keys (hyphenated — not caught below)
             r"sk-[A-Za-z0-9]{20,}",         // OpenAI-style keys
-            r"fbx_(sess|trig|web|pat)_[A-Za-z0-9]{8,}", // fluidbox session / trigger / web-session / PAT tokens
-            r"ghp_[A-Za-z0-9]{20,}",                    // GitHub PAT
-            r"github_pat_[A-Za-z0-9_]{20,}",            // GitHub fine-grained PAT
-            r"gho_[A-Za-z0-9]{20,}",                    // GitHub OAuth
-            r"AKIA[0-9A-Z]{16}",                        // AWS access key id
-            r"xox[baprs]-[A-Za-z0-9\-]{10,}",           // Slack tokens
-            r"npg_[A-Za-z0-9]{8,}",                     // Neon passwords
+            r"fbx_(sess|trig|web|pat|dev)_[A-Za-z0-9]{8,}", // fluidbox session / trigger / web-session / PAT / device tokens
+            r"ghp_[A-Za-z0-9]{20,}",                        // GitHub PAT
+            r"github_pat_[A-Za-z0-9_]{20,}",                // GitHub fine-grained PAT
+            r"gho_[A-Za-z0-9]{20,}",                        // GitHub OAuth
+            r"AKIA[0-9A-Z]{16}",                            // AWS access key id
+            r"xox[baprs]-[A-Za-z0-9\-]{10,}",               // Slack tokens
+            r"npg_[A-Za-z0-9]{8,}",                         // Neon passwords
             r"(?i)bearer\s+[A-Za-z0-9\._\-]{16,}",
             r"postgres(ql)?://[^\s:]+:[^@\s]+@", // connection-string passwords
         ];
@@ -503,7 +510,7 @@ mod tests {
     #[test]
     fn redactor_scrubs_fluidbox_token_prefixes() {
         let r = Redactor::default();
-        // Runner-session, trigger, browser-session, and PAT tokens all scrub.
+        // Runner-session, trigger, browser-session, PAT, and device tokens all scrub.
         //
         // What the session-token half PINS: the Redactor's rule (an independent
         // regex literal above) still matches a credential built the way the
@@ -529,6 +536,7 @@ mod tests {
             "fbx_trig_0123456789abcdef".to_string(),
             "fbx_web_0123456789abcdef".to_string(),
             "fbx_pat_0123456789abcdef".to_string(),
+            format!("{DEVICE_TOKEN_PREFIX}0123456789abcdef"),
         ] {
             let out = r.scrub_text(&format!("token {tok} end"));
             assert!(!out.contains(&tok), "{tok} must be redacted");

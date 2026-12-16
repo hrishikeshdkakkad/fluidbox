@@ -493,6 +493,10 @@ _spawn() {
     export FLUIDBOX_PUBLIC_URL=http://127.0.0.1:8787
     export FLUIDBOX_ADMIN_TOKEN="$ADMIN_TOKEN"
     export FLUIDBOX_PROVIDER=docker
+    # Its own sandbox scope. This server runs on a THROWAWAY database, so in
+    # the default scope its reaper would find every other control plane's
+    # sandbox on this daemon "unknown" and terminate it (DEVELOPING.md, gotchas).
+    export FLUIDBOX_SANDBOX_SCOPE=secrets-e2e
     export FLUIDBOX_DATA_DIR="$DATA_DIR"
     # Phase D (#32): run the app pool as the NON-superuser role migration 0018
     # creates, so every HTTP request in this suite executes with RLS actually

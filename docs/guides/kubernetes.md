@@ -2,7 +2,7 @@
 
 fluidbox runs on any conformant Kubernetes cluster with an **enforcing CNI** — kind, AWS EKS, Google GKE, Azure AKS, DigitalOcean DOKS, or anything else in its support window. fluidbox ships a Kubernetes-native execution provider and an OCI Helm chart. This guide takes you from zero to a **certified, run-serving cluster**, with the real-world gotchas and costs from a live cloud acceptance.
 
-> **Just want to try fluidbox?** Kubernetes is one of two execution providers. For a single machine, the [Docker path](../../README.md#try-fluidbox) is faster and cheaper. See [Which provider?](#which-provider) to choose.
+> **Just want to try fluidbox?** Kubernetes is one of two execution providers. For a single machine, the [Docker path](../../README.md#get-started-quickly) is faster and cheaper. See [Which provider?](#which-provider) to choose.
 
 ---
 

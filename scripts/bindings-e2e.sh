@@ -549,6 +549,10 @@ start_server() {
     export FLUIDBOX_ADMIN_TOKEN="$ADMIN_TOKEN"
     export FLUIDBOX_CREDENTIAL_KEY="$CRED_KEY"
     export FLUIDBOX_PROVIDER=docker
+    # Its own sandbox scope. This server runs on a THROWAWAY database, so in
+    # the default scope its reaper would find every other control plane's
+    # sandbox on this daemon "unknown" and terminate it (DEVELOPING.md, gotchas).
+    export FLUIDBOX_SANDBOX_SCOPE=bindings-e2e
     # Force provisioning to fail INSTANTLY. CI has no sandbox runner image, and the
     # forge_running fixture needs each run to FAIL provisioning to settle terminal.
     # A missing image on a REAL registry takes ~2 min to give up (that blew the

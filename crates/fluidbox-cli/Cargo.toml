@@ -17,3 +17,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 dotenvy.workspace = true
+chrono.workspace = true
+fluidbox-core.workspace = true
+uuid.workspace = true
+sysinfo.workspace = true

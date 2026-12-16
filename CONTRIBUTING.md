@@ -28,25 +28,31 @@ These are locked project decisions, not style preferences:
 | [Docker](https://docs.docker.com/get-docker/) | sandboxes + the LiteLLM gateway |
 | [just](https://github.com/casey/just) | task runner (`just --list` shows everything) |
 | [pnpm](https://pnpm.io) + Node 24 | the dashboard |
-| A [Neon](https://neon.tech) database (free tier is fine) | Postgres with `LISTEN/NOTIFY` |
+| python3 | `just doctor`'s key check and the e2e scripts |
+
+No database to provision: local development runs Postgres in a container (`just db-up`, started for you by `just setup`).
 
 ### First run
+
+If you only want to see fluidbox work, skip this section: `./fluidbox quickstart` (see the [README](./README.md#get-started-quickly)) needs just Docker and Rust and ends with a real run. The steps below add what a contributor needs on top — the dashboard and its dependencies.
 
 ```bash
 git clone https://github.com/hrishikeshdkakkad/fluidbox.git
 cd fluidbox
 just setup              # tools check → .env with generated secrets → dashboard env
-                        # (apps/web/.env.local) → pnpm install → sandbox runner image
-just neon-setup         # provisions a Neon project, writes the DIRECT string into .env
-$EDITOR .env            # add ANTHROPIC_API_KEY (optional — live phases self-skip without it)
-just dev                # LiteLLM gateway + Rust server + dashboard
+                        # (apps/web/.env.local) → local Postgres → pnpm install → sandbox runner image
+$EDITOR .env            # add ANTHROPIC_API_KEY — a live run fails at its first model call without it
+just dev                # Postgres + LiteLLM gateway + Rust server + dashboard
+./fluidbox run --repo examples/quickstart --task "Fix the failing test"
 ```
 
-`just setup` is idempotent — re-run it anytime; it only fills placeholders and never overwrites values you set. When anything misbehaves, run **`just doctor`**: it validates every documented gotcha and prints the exact fix per failure.
+`just setup` is idempotent — re-run it anytime; it only fills placeholders and never overwrites values you set. When anything misbehaves, run **`just doctor`**: it validates every documented gotcha and prints the exact fix per failure. Its last line tells you whether the stack can merely boot or can actually run an agent.
+
+`just setup` and `./fluidbox quickstart` build one stack, not two: the same `.env`, the same Postgres container, the same port. The one difference is the model path. `.env.example` routes model calls through the LiteLLM gateway (needed for the Codex harness and tenant keys); a `.env` the quickstart creates points the control plane straight at Anthropic. `LLM_UPSTREAM_URL` in `.env` is the switch.
 
 The traps doctor checks for (all documented inline in `.env.example`):
 
-- `DATABASE_URL` must be the **direct** (non-`-pooler`) Neon connection string. PgBouncer transaction mode breaks sqlx prepared statements and `LISTEN/NOTIFY`.
+- `DATABASE_URL` must be a **direct** Postgres connection — for a hosted Neon database, the non-`-pooler` string. PgBouncer transaction mode breaks sqlx prepared statements and `LISTEN/NOTIFY`. The local container is direct already.
 - `FLUIDBOX_BIND` must stay `0.0.0.0:8787` — sandboxes reach the control plane through `host.docker.internal`, which cannot reach a loopback bind.
 - `FLUIDBOX_CREDENTIAL_KEY` must decode to 32 bytes, or Connections and event ingress are silently disabled.
 - The dashboard proxy reads `FLUIDBOX_ADMIN_TOKEN` from `apps/web/.env.local` (injected server-side, never exposed to the browser) — if it drifts from `.env`, every dashboard request 401s. `just setup` keeps the two in sync.

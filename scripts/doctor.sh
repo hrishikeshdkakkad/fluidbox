@@ -10,6 +10,10 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 fails=0; warns=0
+# "The stack boots" and "an agent can do work" are different claims. A missing
+# model key is not a boot failure, so it stays a warning — but the verdict at
+# the bottom must not read as "ready" for something it cannot do.
+have_model_key=0
 ok()   { printf "  \033[1;32m✓\033[0m %s\n" "$1"; }
 warn() { printf "  \033[1;33m⚠\033[0m %s\n      ↳ %s\n" "$1" "$2"; warns=$((warns+1)); }
 bad()  { printf "  \033[1;31m✗\033[0m %s\n      ↳ %s\n" "$1" "$2"; fails=$((fails+1)); }
@@ -230,14 +234,16 @@ sys.exit(1)' "$cred" 2>/dev/null; then
 
   anthropic=$(env_get "$ENV" ANTHROPIC_API_KEY)
   case "$anthropic" in
-    ""|sk-ant-api03-...) warn "ANTHROPIC_API_KEY not set" "live agent runs and the live e2e phase self-skip without it; add it to .env (only the LiteLLM container ever reads it)";;
-    *) ok "ANTHROPIC_API_KEY set";;
+    ""|sk-ant-api03-...|sk-ant-...) warn "ANTHROPIC_API_KEY not set — a live Claude run will fail at its first model call" "add it to .env (the control plane or its gateway holds it; a sandbox never does). The live e2e phases self-skip without it; \`just demo\` is the no-key simulation";;
+    *) ok "ANTHROPIC_API_KEY set"; have_model_key=1;;
   esac
 
   openai=$(env_get "$ENV" OPENAI_API_KEY)
-  [ -z "$openai" ] \
-    && warn "OPENAI_API_KEY not set (optional)" "only needed for the Codex harness; its live e2e tier self-skips without it" \
-    || ok "OPENAI_API_KEY set"
+  if [ -z "$openai" ]; then
+    warn "OPENAI_API_KEY not set (optional)" "only needed for the Codex harness; its live e2e tier self-skips without it"
+  else
+    ok "OPENAI_API_KEY set"; have_model_key=1
+  fi
 
   litellm=$(env_get "$ENV" LITELLM_MASTER_KEY)
   case "$litellm" in
@@ -354,9 +360,16 @@ sys.exit(1)' "$cred" 2>/dev/null; then
     docker image inspect "$codex_image" >/dev/null 2>&1 \
       && ok "codex runner image $codex_image built" \
       || warn "codex runner image $codex_image not built (optional)" "only needed for the Codex harness: just codex-build"
-    docker compose -f "$ROOT/deploy/docker-compose.dev.yml" ps --status running 2>/dev/null | grep -q litellm \
-      && ok "LiteLLM gateway running" \
-      || warn "LiteLLM gateway not running" "just dev starts it automatically, or run: just gateway-up"
+    # Only a deployment that ROUTES through the gateway needs it running. With
+    # LLM_UPSTREAM_URL pointed straight at Anthropic (what `./fluidbox
+    # quickstart` writes into a .env it creates) there is no gateway to miss.
+    case "$upstream_url" in
+      *api.anthropic.com*) ok "LiteLLM gateway not needed (LLM_UPSTREAM_URL goes straight to api.anthropic.com)";;
+      *)
+        docker compose -f "$ROOT/deploy/docker-compose.dev.yml" ps --status running 2>/dev/null | grep -q litellm \
+          && ok "LiteLLM gateway running" \
+          || warn "LiteLLM gateway not running" "just dev starts it automatically, or run: just gateway-up";;
+    esac
   fi
 fi
 
@@ -664,8 +677,14 @@ echo
 if [ "$fails" -gt 0 ]; then
   printf "\033[1;31m%d problem(s)\033[0m, %d warning(s) — fix the ✗ items above.\n" "$fails" "$warns"
   exit 1
+elif [ "$have_model_key" = 0 ]; then
+  # Honest about what "ready" covers: the stack boots, the gate works, and a
+  # replay runs — but nothing here can call a model.
+  printf "\033[1;33mthe stack will boot\033[0m (%d warning(s)), but \033[1mno model key is configured\033[0m — a live agent run will fail at its first model call.\n" "$warns"
+  printf "  → add ANTHROPIC_API_KEY to .env and run: ./fluidbox quickstart   (a real run, start to finish)\n"
+  printf "  → or, with no key: just demo                                    (a simulation: a recorded run replayed through the real gate)\n"
 elif [ "$warns" -gt 0 ]; then
-  printf "\033[1;32mready\033[0m with %d warning(s) — nothing blocking. Run: just dev\n" "$warns"
+  printf "\033[1;32mready\033[0m with %d warning(s) — nothing blocking. Run: ./fluidbox quickstart   (or: just dev)\n" "$warns"
 else
-  printf "\033[1;32mall green.\033[0m Run: just dev\n"
+  printf "\033[1;32mall green.\033[0m Run: ./fluidbox quickstart   (or: just dev)\n"
 fi

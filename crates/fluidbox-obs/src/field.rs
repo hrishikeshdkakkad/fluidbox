@@ -257,6 +257,9 @@ pub mod principal {
     pub const RUNNER: &str = "runner";
     /// A background worker with no external caller (sweepers, the scheduler).
     pub const WORKER: &str = "worker";
+    /// An enrolled remote device, authenticating with its `fbx_dev_` token to
+    /// long-poll for work and post results.
+    pub const DEVICE: &str = "device";
     pub const ANONYMOUS: &str = "anonymous";
 }
 
@@ -415,7 +418,7 @@ mod tests {
         2
     }
     fn principal_len() -> usize {
-        7
+        8
     }
     fn plane_len() -> usize {
         3
