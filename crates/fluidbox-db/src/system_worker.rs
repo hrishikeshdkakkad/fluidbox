@@ -49,7 +49,8 @@
 //!
 //! (b) **Credential-verification bootstrap resolvers for UNAUTHENTICATED
 //!     ingress/callbacks.** Webhook ingress (HMAC via [`get_connection`]),
-//!     app-level GitHub ingress ([`get_github_app_registration`]), and the
+//!     app-level GitHub ingress ([`get_github_app_registration`]), the device
+//!     plane (`fbx_dev_` bearer vs [`connection_credential_sealed`]), and the
 //!     sealed-`state` connector/login OAuth callbacks arrive with no principal.
 //!     The lookup runs BEFORE verification only to fetch the material the
 //!     verification needs (the connection's sealed secret, the registration's
@@ -209,6 +210,29 @@ pub async fn connection_webhook_secret_sealed(
     let mut tx = crate::worker_tx(pool).await?;
     let row: Option<(Option<Vec<u8>>, i16)> = sqlx::query_as(
         "select webhook_secret_sealed, webhook_secret_key_version
+         from integration_connections where id = $1",
+    )
+    .bind(connection_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row.and_then(|(s, v)| s.map(|s| (s, v))))
+}
+
+/// Verification-material reader for the remote-device plane
+/// (`POST /v1/devices/{id}/…`, bearer `fbx_dev_…`): returns ONLY the device
+/// connection's sealed credential bytes (the sealed SHA-256 of its token), by
+/// bare id and with NO tenant predicate. Runs BEFORE the token is compared
+/// (exactly parallel to [`connection_webhook_secret_sealed`]); the connection's
+/// tenant becomes the operative scope only AFTER the digest matches. `None` = no
+/// row / no credential.
+pub async fn connection_credential_sealed(
+    pool: &PgPool,
+    connection_id: Uuid,
+) -> sqlx::Result<Option<(Vec<u8>, i16)>> {
+    let mut tx = crate::worker_tx(pool).await?;
+    let row: Option<(Option<Vec<u8>>, i16)> = sqlx::query_as(
+        "select credential_sealed, credential_key_version
          from integration_connections where id = $1",
     )
     .bind(connection_id)

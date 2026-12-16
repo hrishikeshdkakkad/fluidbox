@@ -35,7 +35,7 @@ pub fn bearer_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
 /// Every value of the `__Host-fbx_web` cookie present across all `Cookie`
 /// headers. Zero values ⇒ no cookie; more than one ⇒ ambiguous (the caller
 /// refuses). A pure function of the headers so it is unit-testable.
-fn web_cookie_values(headers: &HeaderMap) -> Vec<String> {
+pub(crate) fn web_cookie_values(headers: &HeaderMap) -> Vec<String> {
     let mut out = Vec::new();
     for hv in headers.get_all(axum::http::header::COOKIE) {
         let Ok(s) = hv.to_str() else { continue };

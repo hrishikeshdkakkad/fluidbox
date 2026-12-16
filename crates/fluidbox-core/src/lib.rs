@@ -7,6 +7,7 @@
 //! implementing the HTTP runner contract (see `fluidbox-server::harness`).
 
 pub mod capability;
+pub mod device;
 pub mod event;
 pub mod netobserve;
 pub mod netpolicy;

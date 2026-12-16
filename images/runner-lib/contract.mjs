@@ -252,6 +252,46 @@ export function mcpServerOf(toolName) {
   return i > 0 ? rest.slice(0, i) : null;
 }
 
+// ─── Telling the agent where it is ─────────────────────────────────────────
+//
+// The harness starts the agent WITH the workspace as its working directory, but
+// nothing tells the MODEL that. A run that carries no system prompt (the seeded
+// `claude-fixer`) or a custom one gets none of the environment section a
+// default Claude Code prompt would have, so the model guesses — and it guesses
+// the filesystem root. Measured on live runs (2026-12-08, claude-haiku-4-5):
+//
+//   • a fix-the-failing-test run opened with `Read /test.js` and
+//     `cd / && npm test` before it found /workspace — three wasted tool calls;
+//   • a "create hello.txt" run asked a human to approve `Write /hello.txt`,
+//     then wrote /tmp/hello.txt. The run COMPLETED with an empty diff, because
+//     collection reads the workspace and the file was never in it.
+//
+// The second one is the reason this exists. An approval card for a write
+// outside the workspace is the gate working; a successful run that silently
+// delivered nothing is a result the developer cannot trust.
+//
+// It rides the TASK prompt rather than the system prompt on purpose: appending
+// to the system prompt would turn "no system prompt" into "a custom system
+// prompt", which is a different SDK mode. The Agent SDK itself re-injects the
+// working directory through the first user message when asked to keep the
+// system prompt static (`excludeDynamicSections`), so this is the placement it
+// already sanctions.
+
+/// The fixed workspace note appended to every task prompt.
+export function workspaceNote(workspace) {
+  return (
+    `Environment: your working directory is ${workspace}. It holds the files for ` +
+    `this task. Read, create and edit files there, using relative paths or paths ` +
+    `under ${workspace}. Only changes inside ${workspace} are collected when the run ends.`
+  );
+}
+
+/// The prompt a harness hands its agent: the task exactly as the RunSpec froze
+/// it, then the workspace note. The task text is never rewritten.
+export function taskPrompt(task, workspace) {
+  return `${task}\n\n${workspaceNote(workspace)}`;
+}
+
 // One-line summary of a canonical tool input, for the timeline/approval card.
 export function summarizeInput(tool, input) {
   if (!input || typeof input !== "object") return tool;

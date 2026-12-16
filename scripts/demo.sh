@@ -104,6 +104,12 @@ port_free() { # port, what, override-hint
 #
 # Resolving once and EXPORTING it removes the class: every docker CLI call in
 # this script, `docker compose`, and the server all inherit the same endpoint.
+#
+# The control plane has since learned to follow the active context itself
+# (fluidbox-provider::endpoint), so a current build no longer NEEDS this. The
+# export stays because the demo can be pointed at an older prebuilt binary
+# (FLUIDBOX_DEMO_SERVER_BIN) that predates that, and an explicit DOCKER_HOST is
+# the one input every version honors.
 resolve_docker_endpoint() {
   if [ -n "${DOCKER_HOST:-}" ]; then
     ok "docker endpoint: $DOCKER_HOST ${DIM}(from DOCKER_HOST)${RESET}"
@@ -114,14 +120,15 @@ resolve_docker_endpoint() {
   ep=$(docker context inspect "$ctx" --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)
   if [ -n "$ep" ]; then
     export DOCKER_HOST="$ep"
-    ok "docker endpoint: $ep ${DIM}(adopted from docker context '$ctx' — the server's client does not read contexts)${RESET}"
+    ok "docker endpoint: $ep ${DIM}(from docker context '$ctx', exported so every process here uses the same daemon)${RESET}"
   else
     ok "docker endpoint: default socket ${DIM}(no context override)${RESET}"
   fi
 }
 
 preflight() {
-  say "preflight (no API key required — this demo is a deterministic replay)"
+  say "preflight — this demo is a SIMULATION: a recorded agent replayed through the real gate (no model, no API key)"
+  printf "  %sfor a live agent on a real task: ./fluidbox quickstart%s\n" "$DIM" "$RESET"
   need_cmd docker "Install Docker Desktop, OrbStack, or colima."
   docker info >/dev/null 2>&1 || die "Docker is not running." \
       "Start Docker Desktop (or \`colima start\`), wait for it to be ready, then re-run \`just demo\`."
@@ -561,24 +568,39 @@ EOF
   fi
 
   say "next steps"
+  # What you just watched was a SIMULATION of the agent (a scripted transcript)
+  # driving the real gate. The live path is one command, and it is deliberately
+  # NOT "edit .env, then start three things": that sequence was printed here
+  # before and dead-ended — no .env exists on a fresh clone, the server refused
+  # to boot without generated secrets, and the CLI demanded a token.
   local have_key=""
   [ -n "${ANTHROPIC_API_KEY:-}" ] && have_key=1
   [ -z "$have_key" ] && [ -f "$ROOT/.env" ] && grep -q '^ANTHROPIC_API_KEY=..' "$ROOT/.env" && have_key=1
   if [ -n "$have_key" ]; then
     cat <<EOF
-  You already have an ANTHROPIC_API_KEY configured. To run a LIVE agent (a real
-  model, same governance):
-    1. just demo-down                 # clear the demo stack
-    2. just dev                       # gateway + control plane + dashboard
-    3. cargo run -p fluidbox-cli -- run --task "fix the failing test" --repo scripts/demo-fixture
-  The dashboard (http://localhost:3000) shows the same timeline you just watched.
+  That was a replay: a recorded agent, the real gate. You already have an
+  ANTHROPIC_API_KEY, so the LIVE version — a real model fixing a real failing
+  test, same governance — is one command:
+
+    ./fluidbox quickstart
+
+  It starts the stack, runs the agent, and prints the diff, the test result,
+  what the gate allowed, and what it cost. Then point it at your own repo:
+
+    ./fluidbox run --repo /path/to/your/repo --task "what you want done"
 EOF
   else
     cat <<EOF
-  To graduate to a LIVE agent (a real model, same governance):
-    1. add ANTHROPIC_API_KEY=sk-ant-… to .env   (only the LiteLLM container ever sees it)
-    2. just demo-down && just dev
-    3. cargo run -p fluidbox-cli -- run --task "fix the failing test" --repo scripts/demo-fixture
+  That was a replay: a recorded agent, the real gate. For a LIVE agent — a real
+  model fixing a real failing test, same governance — you need one credential:
+
+    export ANTHROPIC_API_KEY=sk-ant-…   # used by the control plane; never enters a sandbox
+    ./fluidbox quickstart
+
+  It starts the stack, runs the agent, and prints the diff, the test result,
+  what the gate allowed, and what it cost. Then point it at your own repo:
+
+    ./fluidbox run --repo /path/to/your/repo --task "what you want done"
 EOF
   fi
 

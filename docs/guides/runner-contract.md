@@ -168,6 +168,24 @@ Handle `429` (budget exhausted) by stopping cleanly and reporting a result.
 writes status. `POST /result` reports an outcome and the server decides the
 terminal state from it.
 
+### Tell the agent where it is
+
+The control plane mounts the workspace and names it in `FLUIDBOX_WORKSPACE`
+(`/workspace`). Starting your agent loop with that as its working directory is
+not the same as the **model** knowing it. A run with no system prompt, or a
+custom one, carries no environment description, and a model that has not been
+told where the repository is guesses the filesystem root: it reads `/test.js`,
+asks a human to approve `Write /hello.txt`, and can finish `completed` with an
+empty diff because its work landed outside the directory that is collected.
+
+So the harness says it. The shared lib exports `taskPrompt(task, workspace)`,
+which returns the task exactly as the RunSpec froze it followed by one fixed
+line naming the working directory and stating that only changes inside it are
+collected. The Claude runner passes that to the SDK instead of the bare task.
+If your harness's agent already receives its working directory another way
+(Codex does), you do not need it — but check with a run that creates a file,
+not one that edits an existing one.
+
 ---
 
 ## Reuse what exists
