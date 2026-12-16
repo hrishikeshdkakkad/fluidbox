@@ -68,6 +68,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # Docker Hub rate-limits anonymous pulls from GitHub's runners and then
+      # fails every job that touches it (#263). Point the daemon at Google's
+      # Docker Hub mirror; the daemon still falls back to Docker Hub if the
+      # mirror fails. Restarting dockerd is only safe in a job WITHOUT service
+      # containers, which the runner starts before the first step.
+      - name: pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          [ -s "$f" ] || echo '{}' | sudo tee "$f" >/dev/null
+          sudo jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$f" | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f" && sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - name: netgrant datapath matrix
         env:
           # PR runs take the light matrix (busybox/nc, no real toolchains);
@@ -81,6 +93,18 @@ jobs:
     if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@v4
+      # Docker Hub rate-limits anonymous pulls from GitHub's runners and then
+      # fails every job that touches it (#263). Point the daemon at Google's
+      # Docker Hub mirror; the daemon still falls back to Docker Hub if the
+      # mirror fails. Restarting dockerd is only safe in a job WITHOUT service
+      # containers, which the runner starts before the first step.
+      - name: pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          [ -s "$f" ] || echo '{}' | sudo tee "$f" >/dev/null
+          sudo jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$f" | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f" && sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - uses: helm/kind-action@v1
         with:
           cluster_name: fluidbox
