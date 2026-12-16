@@ -38,7 +38,7 @@ jobs:
     # forgot `scoped_tx` returns rows in CI and nothing in production.
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox
@@ -79,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox_identity
@@ -129,7 +129,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox_bindings
@@ -180,7 +180,7 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox_secrets
@@ -235,7 +235,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox_hardening
@@ -307,7 +307,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox_scale
@@ -406,9 +406,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # The binary, not EmbarkStudios/cargo-deny-action: that is a Docker action
+      # built from Docker Hub's rust image, so a Docker Hub rate limit failed
+      # `deny` along with everything else (#263). Same arguments the action
+      # passed by default; 0.22 is the line the action was running.
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny@0.22
+      - run: cargo deny --all-features --log-level warn check
 
   # Terraform plan/state guard. Three production plan files were committed
   # under names the old ignore rule did not match, and each carried a full
@@ -473,6 +478,18 @@ jobs:
       github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v7
+      # Docker Hub rate-limits anonymous pulls from GitHub's runners and then
+      # fails every job that touches it (#263). Point the daemon at Google's
+      # Docker Hub mirror; the daemon still falls back to Docker Hub if the
+      # mirror fails. Restarting dockerd is only safe in a job WITHOUT service
+      # containers, which the runner starts before the first step.
+      - name: pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          [ -s "$f" ] || echo '{}' | sudo tee "$f" >/dev/null
+          sudo jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$f" | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f" && sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
       - name: build the sandbox runner image from source
         run: docker build -t fluidbox-sandbox-runner:gateproof -f images/sandbox-runner/Dockerfile images
       - name: the gate proof (no API key, no model spend)
@@ -502,7 +519,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox
@@ -545,7 +562,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fluidbox
