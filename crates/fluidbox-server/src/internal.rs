@@ -1138,7 +1138,7 @@ pub async fn tool_call(
 /// and a loser's up-to-30 s in-flight poll) with margin, so a live dispatch is
 /// never swept to `ambiguous` under it — while a genuinely crashed `claimed` row
 /// is reclaimed for classification promptly enough.
-const TOOL_EXECUTION_CLAIM_TTL_SECS: i64 = 600;
+pub(crate) const TOOL_EXECUTION_CLAIM_TTL_SECS: i64 = 600;
 
 /// How many dispatches ONE `(session, tool_call_id, input_digest)` may ever take
 /// (review I1): the initial claim plus two re-claims of a `failed_before_send`
@@ -1191,18 +1191,10 @@ impl BrokerDispatch<'_> {
                 binding,
                 tool_name,
             } => {
-                crate::broker::call_tool_for_conn(
-                    state,
-                    scope,
-                    conn,
-                    &surface.url,
-                    tool_name,
-                    input,
-                    binding,
-                    // Gap 12: pin the runtime MCP negotiation to the frozen version.
-                    surface.protocol_version.as_deref(),
-                )
-                .await
+                // Routes by provider (MCP keeps Gap 12's frozen-version pin there).
+                let (c, b) = (conn.as_ref(), binding.as_ref());
+                crate::devices::dispatch_binding(state, scope, c, surface, b, tool_name, input)
+                    .await
             }
             BrokerDispatch::Legacy {
                 server, tool_name, ..

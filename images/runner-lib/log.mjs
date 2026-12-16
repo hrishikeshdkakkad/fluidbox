@@ -34,7 +34,7 @@
 /// travel with it — with the fluidbox session prefix first because it is the one
 /// this process is most likely to leak.
 const PATTERNS = [
-  [/fbx_(sess|trig|web|pat)_[A-Za-z0-9_-]{8,}/g, "‹redacted›"],
+  [/fbx_(sess|trig|web|pat|dev)_[A-Za-z0-9_-]{8,}/g, "‹redacted›"],
   [/sk-ant-[A-Za-z0-9_-]{8,}/g, "‹redacted›"],
   [/sk-proj-[A-Za-z0-9_-]{16,}/g, "‹redacted›"],
   [/sk-[A-Za-z0-9]{20,}/g, "‹redacted›"],

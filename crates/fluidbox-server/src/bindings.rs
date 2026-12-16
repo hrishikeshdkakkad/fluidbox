@@ -556,17 +556,16 @@ fn connection_base(conn: &IntegrationConnectionRow) -> Option<&str> {
         .or_else(|| conn.metadata.get("base_url").and_then(|v| v.as_str()))
 }
 
-/// A connection can serve a requirement iff it is an active mcp_http grant whose
-/// base contains the requirement's endpoint url (the slug is a display aid; the
-/// url decides). A url mismatch reads as "no matching connection", never a scary
-/// audience error.
-fn connection_matches_connector(conn: &IntegrationConnectionRow, req_url: &str) -> bool {
-    if conn.provider != "mcp_http" || conn.status != "active" {
-        return false;
-    }
-    match connection_base(conn) {
-        Some(base) => crate::broker::url_within_base(req_url, base),
-        None => false,
+/// An ACTIVE connection serves a requirement iff it is an mcp_http grant whose base
+/// contains the (non-device) url, or a `device` on exactly the device connector —
+/// never across. The url decides (slug is display); a mismatch reads as "no match".
+pub(crate) fn connection_matches_connector(c: &IntegrationConnectionRow, url: &str) -> bool {
+    let device_url = fluidbox_core::device::is_device_connector(url);
+    match (c.provider.as_str(), connection_base(c)) {
+        _ if c.status != "active" => false,
+        ("mcp_http", Some(b)) => !device_url && crate::broker::url_within_base(url, b),
+        ("device", _) => device_url,
+        _ => false,
     }
 }
 

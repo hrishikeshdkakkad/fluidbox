@@ -16,6 +16,7 @@ import {
   GateWitness,
   EXIT_UNGOVERNED_TOOL,
   ungovernedToolDiagnostic,
+  taskPrompt,
 } from "/opt/fluidbox-runner/lib/contract.mjs";
 import { createLogger } from "/opt/fluidbox-runner/lib/log.mjs";
 
@@ -188,7 +189,9 @@ async function main() {
   let quiesced = false;
   try {
     const response = query({
-      prompt: env.TASK,
+      // The task as frozen, plus the fixed workspace note — without it the
+      // model is never told where the repository is (see taskPrompt).
+      prompt: taskPrompt(env.TASK, env.WORKSPACE),
       options: {
         model: MODEL,
         systemPrompt: env.SYSTEM_PROMPT,

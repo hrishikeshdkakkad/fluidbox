@@ -59,6 +59,30 @@ services:
   # committed. That is a cgroup ceiling, not node pressure — do not shrink it.
   litellm:
     image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-stable}
+    # An EMPTY DATABASE_URL is not the same as an ABSENT one. Compose has no
+    # "omit this variable when unset", so `${LITELLM_DATABASE_URL:-}` below hands
+    # the container the empty string — and current LiteLLM images (observed on
+    # main-stable 1.113.0, 2026-12-08) refuse it at boot with
+    #   "DATABASE_URL uses unsupported scheme '<missing scheme>'"
+    # and exit; `restart: unless-stopped` then turns that into a crash loop. The
+    # gateway never came up, so every live run on the default dev stack failed
+    # at its first model call. Dropping the variable when it is empty restores
+    # the documented "plain image, no database" shape, and a real
+    # LITELLM_DATABASE_URL still passes through untouched.
+    #
+    # The image's own entrypoint is exec'd afterwards so nothing else about its
+    # boot changes. Its path has moved between releases, hence two candidates
+    # and the bare `litellm` fallback.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        [ -n "$${DATABASE_URL:-}" ] || unset DATABASE_URL
+        for e in /app/docker-entrypoint.sh /app/docker/prod_entrypoint.sh; do
+          [ -x "$$e" ] && exec "$$e" "$$@"
+        done
+        exec litellm "$$@"
+      - litellm-entrypoint
     command: ["--config", "/etc/litellm/config.yaml", "--port", "4000", "--num_workers", "1"]
     ports:
       - "127.0.0.1:4000:4000"
@@ -66,7 +90,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
-      # Empty when unset — precisely how the plain image already behaves.
+      # Empty when unset; the entrypoint above drops an empty value so the plain
+      # image boots without a database.
       DATABASE_URL: ${LITELLM_DATABASE_URL:-}
     # Only meaningful in the DB-backed shape, harmless otherwise: the boot
     # migration must not race the control-plane database's first-boot initdb

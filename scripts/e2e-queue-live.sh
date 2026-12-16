@@ -18,6 +18,8 @@
 # control plane on :8787 is never touched:
 #   * compose project fluidbox-queue-live (its own Postgres volume)
 #   * ports 19794 (API) / 19795 (internal) / 15436 (Postgres)
+#   * sandbox scope `queue-live` — without it this plane and the shared one
+#     each reap the other's sandboxes as orphans (different databases)
 #   * state under .queue-live/, cleared at the end
 #
 # Phases:
@@ -167,6 +169,10 @@ SERVER_ENV=(
   # Named EXPLICITLY rather than left to the default: this phase asserts a real
   # Docker container appears, so the provider must not be inheritable.
   FLUIDBOX_PROVIDER=docker
+  # The shared `just e2e` plane on :8787 has a different database. In the
+  # default scope its 60 s reconcile terminates THIS phase's sandboxes, and
+  # this plane's terminates its (scripts/e2e-sandbox-scope.sh proves both).
+  FLUIDBOX_SANDBOX_SCOPE=queue-live
   FLUIDBOX_SANDBOX_IMAGE="$REPLAY_IMAGE"
   FLUIDBOX_MAX_CONCURRENT_RUNS=1
   FLUIDBOX_QUEUE_MAX_DEPTH=2

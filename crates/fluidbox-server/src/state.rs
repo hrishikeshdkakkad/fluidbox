@@ -297,6 +297,10 @@ pub struct AppStateInner {
     /// `FLUIDBOX_METRICS_BIND` listener). Replica-local and reset on restart — an
     /// operational signal, not an audit record (the ledger is that).
     pub metrics: crate::metrics::Metrics,
+    /// The remote-device rendezvous (`devices.rs`): per-device pending queues and
+    /// in-flight operations. Inert unless `FLUIDBOX_DEVICES=1`. REPLICA-LOCAL and
+    /// in-memory by design in M0 — single replica only (design §6, residual 3).
+    pub devices: crate::devices::DeviceHub,
 }
 
 pub type AppState = Arc<AppStateInner>;

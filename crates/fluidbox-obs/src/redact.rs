@@ -72,8 +72,12 @@ pub const PLACEHOLDER: &str = "‹redacted›";
 const PATTERNS: &[(&str, &str)] = &[
     // ── fluidbox's own credentials ──────────────────────────────────────────
     // Every runner session credential (all four Gap-10 audiences), trigger
-    // tokens, browser-session cookies and PATs share the `fbx_` namespace.
-    (r"fbx_(sess|trig|web|pat)_[A-Za-z0-9_\-]{8,}", PLACEHOLDER),
+    // tokens, browser-session cookies, PATs and enrolled-device tokens share
+    // the `fbx_` namespace.
+    (
+        r"fbx_(sess|trig|web|pat|dev)_[A-Za-z0-9_\-]{8,}",
+        PLACEHOLDER,
+    ),
     // ── model-provider keys ─────────────────────────────────────────────────
     (r"sk-ant-[A-Za-z0-9_\-]{8,}", PLACEHOLDER),
     (r"sk-proj-[A-Za-z0-9_\-]{16,}", PLACEHOLDER),
@@ -354,6 +358,11 @@ pub fn secret_corpus() -> Vec<(&'static str, String, String)> {
             a('c', 32),
         ),
         ("fluidbox pat", format!("fbx_pat_{}", a('d', 32)), a('d', 32)),
+        (
+            "fluidbox device token",
+            format!("fbx_dev_{}", a('p', 32)),
+            a('p', 32),
+        ),
         (
             "anthropic key",
             format!("sk-ant-api03-{}", a('e', 40)),

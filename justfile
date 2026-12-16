@@ -42,9 +42,16 @@ server:
 web:
     cd apps/web && pnpm dev
 
-# Start / stop the LiteLLM model gateway
+# Start / stop the LiteLLM model gateway. A no-op when .env sends model calls
+# straight to Anthropic (LLM_UPSTREAM_URL=https://api.anthropic.com — what
+# `./fluidbox quickstart` writes into a .env it creates): nothing would use it.
 gateway-up:
-    docker compose -f deploy/docker-compose.dev.yml up -d litellm
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "${LLM_UPSTREAM_URL:-}" in
+      *api.anthropic.com*) echo "gateway not needed: LLM_UPSTREAM_URL goes straight to api.anthropic.com" ;;
+      *) docker compose -f deploy/docker-compose.dev.yml up -d litellm ;;
+    esac
 
 # Stops ONLY the gateway. It used to `down` the whole composition, which now
 # would take the database with it.
@@ -70,6 +77,24 @@ replay-build:
 # nonce. This is the gate that was missing when the canUseTool bypass shipped.
 gate-proof: sandbox-build
     GATEPROOF_IMAGE=$FLUIDBOX_SANDBOX_IMAGE bash scripts/gate-proof.sh
+
+# ── First run ────────────────────────────────────────────────────────────
+
+# The first run: start the local stack and hand a REAL agent a sample repo with
+# a failing test — then show the diff, the test result, what the gate allowed,
+# and the cost. Needs ANTHROPIC_API_KEY. Same as `./fluidbox quickstart` (which
+# does not need `just`). Safe to re-run: healthy services are reused.
+quickstart:
+    ./fluidbox quickstart
+
+# Start (or reuse) the local stack without running anything: Postgres, the
+# control plane in the background, the sandbox runner image.
+up:
+    ./fluidbox up
+
+# Stop the local stack started by `quickstart`/`up`. Keeps .env and the database.
+down:
+    ./fluidbox down
 
 # ── Demo ─────────────────────────────────────────────────────────────────
 
