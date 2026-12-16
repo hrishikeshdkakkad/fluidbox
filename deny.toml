@@ -4,12 +4,57 @@
 [advisories]
 # RUSTSEC advisories fail the build unless explicitly ignored WITH a reason.
 ignore = [
-    # rsa's Marvin timing sidechannel (via jsonwebtoken's RS256, used to mint
-    # GitHub App JWTs). No fixed rsa release exists yet. Accepted because the
-    # signing key is OUR app's own key, signing happens control-plane-side on
-    # operator-initiated flows, and no untrusted party can drive or precisely
-    # time signing operations. Re-evaluate when rsa 0.10 ships.
-    { id = "RUSTSEC-2023-0071", reason = "no patched rsa release; control-plane-side signing with our own key, not attacker-timeable" },
+    # rsa's Marvin timing sidechannel, fixed in rsa 0.10. The signer this entry
+    # was first written for is OFF the affected line: jsonwebtoken 12 mints the
+    # GitHub App JWTs with rsa 0.10. rsa 0.9 survives only under openidconnect
+    # 4.x, which fluidbox uses for JWKS types and to VERIFY ID-token signatures
+    # with the IdP's PUBLIC key (login.rs). Marvin recovers a private key from
+    # the timing of private-key operations; no RSA private key ever reaches
+    # rsa 0.9 here, so there is nothing to recover. Delete this entry when
+    # openidconnect moves to rsa 0.10 — cargo-deny warns "advisory was not
+    # encountered" the moment rsa 0.9 leaves the tree.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 remains only under openidconnect for public-key ID-token verification; no private key reaches it (signing is on rsa 0.10)" },
+
+    # chrono is flagged UNMAINTAINED (every version; no patched release exists
+    # and no vulnerability is described). It is load-bearing across the
+    # workspace — ledger and log timestamps, schedules, the DST-correct cron
+    # evaluation in fluidbox-core/src/schedule.rs — and also arrives through
+    # sqlx's `chrono` feature, cron, oauth2 and openidconnect, so leaving it is
+    # a migration (jiff or time), not a bump. A maintenance notice hands an
+    # attacker nothing to drive; the real cost is that a FUTURE chrono bug gets
+    # no upstream fix. This entry cannot hide one: a vulnerability is filed
+    # under its own id and fails this gate again. Re-evaluate when the
+    # migration is decided, and at once if any other chrono advisory lands.
+    { id = "RUSTSEC-2026-0543", reason = "maintenance notice, no vulnerability and no patched release; moving the workspace off chrono is an owed migration decision, not a bump" },
+
+    # chrono-tz: the same notice and the same answer, with one extra cost said
+    # plainly. It compiles the IANA tz database in, so an unmaintained
+    # chrono-tz means zone rules stop tracking tzdata. Its only use is
+    # resolving a schedule's timezone (`Tz::from_str` in schedule.rs), so the
+    # failure mode is a scheduled run firing at the wrong wall-clock hour in a
+    # zone whose DST rules change after 0.10.4 — correctness drift, not a
+    # security hole. Travels with the chrono decision above.
+    { id = "RUSTSEC-2026-0555", reason = "maintenance notice, no vulnerability; only resolves schedule timezones, the risk is stale tzdata; moves with the chrono migration decision" },
+
+    # unsafe-libyaml (a c2rust translation of libyaml, archived 2024) sits
+    # under serde_yaml 0.9, itself deprecated. No vulnerability is known and no
+    # patched release will ever exist. Unlike the two above this parser IS on
+    # an input path: `Policy::parse_yaml_strict` runs it over request-supplied
+    # YAML (`POST /v1/policies` for admin/owner, `POST /v1/policies/validate`
+    # for any authenticated principal), plus operator-owned boot seeds. What
+    # bounds it today: both routes require an authenticated principal and sit
+    # behind the request body limit, and nothing unauthenticated reaches it.
+    # That is a bound, not a fix — a parser bug found tomorrow stays unfixed
+    # upstream. Accepted until serde_yaml is replaced with a maintained parser
+    # (serde-saphyr is already in the tree via kube); that replacement touches
+    # the policy path and needs its own change with parity tests.
+    #
+    # Tool-version note: cargo-deny 0.22 changed `unmaintained` to default to
+    # `workspace` scope, so CI (0.22.x) reports this entry as "advisory was not
+    # encountered" — unsafe-libyaml is transitive. cargo-deny <= 0.21 still
+    # fails on it, which is why the entry exists. It is here to record the
+    # acceptance, not to turn the gate green.
+    { id = "RUSTSEC-2024-0449", reason = "maintenance notice, no known vulnerability and no patched release; reached only by authenticated, size-limited policy YAML; replacing serde_yaml is owed" },
 ]
 
 [licenses]

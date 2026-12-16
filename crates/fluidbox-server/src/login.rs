@@ -2501,7 +2501,7 @@ uIATiz1iFxtbjHI9UNGig2aiz3j22PuZSNeJqpxryrgzfWd1s828kecc31+KEIP6
         let tk = rsa_test_key("k1");
         // HS256 is symmetric — rejected even before signature (Terminal).
         let hs = {
-            let key = EncodingKey::from_secret(b"shared");
+            let key = EncodingKey::from_secret(b"shared").unwrap();
             let mut h = Header::new(Algorithm::HS256);
             h.kid = Some("k1".into());
             jsonwebtoken::encode(&h, &base_claims(now), &key).unwrap()
@@ -2816,7 +2816,7 @@ uIATiz1iFxtbjHI9UNGig2aiz3j22PuZSNeJqpxryrgzfWd1s828kecc31+KEIP6
         let allow = vec!["RS256".to_string(), "HS256".to_string()];
         let tk = rsa_test_key("k1");
         let hs = {
-            let key = EncodingKey::from_secret(b"shared");
+            let key = EncodingKey::from_secret(b"shared").unwrap();
             let mut h = Header::new(Algorithm::HS256);
             h.kid = Some("k1".into());
             jsonwebtoken::encode(&h, &base_claims(now), &key).unwrap()

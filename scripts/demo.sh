@@ -11,8 +11,8 @@
 # control plane, the real policy gate, a real sandbox container, and a real
 # diff/cost report. No model calls are made, which is why no key is needed.
 # Every resource is demo-scoped (compose project `fluidbox-demo`, port 19790,
-# Postgres on 15434 with its own volume, state under .demo/) so a running
-# `just dev` stack is never touched.
+# Postgres on 15434 with its own volume, state under .demo/, sandbox scope
+# `demo`) so a running `just dev` stack is never touched.
 #
 # Knobs (env): FLUIDBOX_DEMO_PORT=19790  FLUIDBOX_DEMO_INTERNAL_PORT=19791
 #   FLUIDBOX_DEMO_DB_PORT=15434  FLUIDBOX_REPLAY_IMAGE=fluidbox-replay-runner:dev
@@ -253,6 +253,9 @@ demo_up() {
   # Launch the control plane with a fully explicit environment: `just` loads
   # .env into recipes, so everything load-bearing is overridden here and the
   # multi-user/KMS/RLS knobs are cleared for the single-admin demo posture.
+  # FLUIDBOX_SANDBOX_SCOPE is what makes "never touched" true for SANDBOXES:
+  # the demo has its own database, so in the default scope its reaper and a
+  # running `just dev`'s would each terminate the other's as orphans.
   env -u FLUIDBOX_REQUIRE_SSO -u FLUIDBOX_RUNTIME_ROLE -u FLUIDBOX_KMS_MODE \
       -u FLUIDBOX_LLM_KEY_MODE -u FLUIDBOX_METRICS_BIND -u FLUIDBOX_ALLOW_RLS_BYPASS \
       -u FLUIDBOX_CREDENTIAL_KEY -u ANTHROPIC_API_KEY -u FLUIDBOX_GITHUB_API_URL \
@@ -263,6 +266,7 @@ demo_up() {
     FLUIDBOX_INTERNAL_BIND="127.0.0.1:$INTERNAL_PORT" \
     FLUIDBOX_PUBLIC_CONTROL_URL="http://host.docker.internal:$PORT" \
     FLUIDBOX_DATA_DIR="$DEMO_DIR/data" \
+    FLUIDBOX_SANDBOX_SCOPE="demo" \
     FLUIDBOX_SANDBOX_IMAGE="$REPLAY_IMAGE" \
     LITELLM_MASTER_KEY="demo-unused-no-model-calls" \
     LLM_UPSTREAM_URL="http://127.0.0.1:9" \

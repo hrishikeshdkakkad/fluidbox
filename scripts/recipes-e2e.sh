@@ -128,6 +128,9 @@ chmod +x "$FIXROOT/acme/site/run_tests.sh" "$FIXROOT/acme/site/deploy.sh"
   && git add -A && git commit -qm init )
 
 # ── Control plane we own ───────────────────────────────────────────────────
+# FLUIDBOX_SANDBOX_SCOPE: this plane runs on a throwaway database beside the
+# shared `just e2e` server (and possibly a `just dev`). In the default scope
+# each would reap the other's sandboxes as orphans within a minute.
 SERVER_BIN="${FLUIDBOX_SERVER_BIN:-$ROOT/target/debug/fluidbox-server}"
 [ -x "$SERVER_BIN" ] || { cargo build -q -p fluidbox-server || exit 1; }
 SANDBOX_IMAGE="${FLUIDBOX_RECIPES_SANDBOX_IMAGE:-localhost:1/fluidbox-absent:ci}"
@@ -143,6 +146,7 @@ SERVER_LOG="$WORK/server.log"
     FLUIDBOX_CREDENTIAL_KEY="$(python3 -c 'import secrets;print(secrets.token_hex(32))')" \
     FLUIDBOX_RUNTIME_ROLE=fluidbox_runtime \
     FLUIDBOX_DATA_DIR="$WORK/data" \
+    FLUIDBOX_SANDBOX_SCOPE=recipes-e2e \
     FLUIDBOX_SANDBOX_IMAGE="$SANDBOX_IMAGE" \
     FLUIDBOX_GITHUB_API_URL="http://127.0.0.1:$GH_PORT" \
     FLUIDBOX_GITHUB_CLONE_BASE="file://$FIXROOT" \
