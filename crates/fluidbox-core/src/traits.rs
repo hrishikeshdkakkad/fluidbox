@@ -335,8 +335,11 @@ pub trait ExecutionProvider: Send + Sync {
     ) -> Result<CollectedArtifacts, ProviderError>;
     /// Idempotent, precondition-guarded teardown.
     async fn terminate(&self, handle: &SandboxHandle) -> Result<(), ProviderError>;
-    /// Every sandbox this provider manages for fluidbox (boot-time sweep +
-    /// reconciliation); returns the session ids found.
+    /// Every sandbox THIS DEPLOYMENT created (boot-time sweep + reconciliation),
+    /// with the session each belongs to. An entry is a licence to terminate —
+    /// the reaper kills a listed sandbox whose session its database does not
+    /// know — so an implementation must never list another deployment's
+    /// sandboxes. Docker scopes by a label value, Kubernetes by namespace.
     async fn list_managed(&self) -> Result<Vec<(Uuid, SandboxHandle)>, ProviderError>;
     /// Non-fatal readiness probe: is the runtime reachable? Feeds boot
     /// logging and /health/ready — never gates startup.
