@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# fluidbox, run from this checkout.
+#
+#   ./fluidbox quickstart                       first run: local stack + a real agent on a sample repo
+#   ./fluidbox run --repo <path> --task "…"     your repo, your task
+#   ./fluidbox show | diff | apply              inspect, read, and take a run's result
+#   ./fluidbox up | status | logs | down        the local stack
+#
+# The local-stack commands are scripts/quickstart.sh. Everything else is the
+# `fluidbox` CLI (crates/fluidbox-cli), which this launcher builds on first use
+# and hands the control plane URL and admin token from this checkout's .env —
+# so it works from any directory without exporting anything.
+set -euo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+# Follow symlinks, so `ln -s …/fluidbox ~/bin/fluidbox` still finds the checkout.
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF")"
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *)  SELF="$(dirname "$SELF")/$TARGET" ;;
+  esac
+done
+ROOT="$(cd "$(dirname "$SELF")" && pwd)"
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
+
+# How this was typed — printed back in every suggested command.
+export FLUIDBOX_CLI_NAME="${FLUIDBOX_CLI_NAME:-$0}"
+
+BIN="$ROOT/target/debug/fluidbox"
+
+stack_help() {
+  cat <<EOF
+fluidbox — run governed AI coding agents in disposable sandboxes (this checkout)
+
+Local stack:
+  $FLUIDBOX_CLI_NAME quickstart   first run: start the stack, run a real agent on a sample repo
+  $FLUIDBOX_CLI_NAME up           start (or reuse) the stack
+  $FLUIDBOX_CLI_NAME status       what is running
+  $FLUIDBOX_CLI_NAME logs         follow the control plane log
+  $FLUIDBOX_CLI_NAME down         stop the stack (configuration and data are kept)
+
+EOF
+}
+
+case "${1:-}" in
+  quickstart|up|down|status|logs)
+    exec bash "$ROOT/scripts/quickstart.sh" "$@"
+    ;;
+  ""|-h|--help|help)
+    stack_help
+    if [ -x "$BIN" ]; then
+      "$BIN" --help | sed -e '1,2d'
+    else
+      echo "Run commands (run, show, diff, apply, …) appear here once the CLI is built —"
+      echo "\`$FLUIDBOX_CLI_NAME quickstart\` builds it."
+    fi
+    exit 0
+    ;;
+esac
+
+if [ ! -x "$BIN" ]; then
+  have cargo || die "the fluidbox CLI is not built and cargo is not installed." \
+    "Install Rust (https://rustup.rs), then:  $FLUIDBOX_CLI_NAME quickstart"
+  echo "building the fluidbox CLI (first use)…" >&2
+  (cd "$ROOT" && cargo build -q -p fluidbox-cli) || die "cargo build -p fluidbox-cli failed."
+fi
+
+ENV_FILE="$ROOT/.env"
+if [ -z "${FLUIDBOX_ADMIN_TOKEN:-}" ]; then
+  [ -f "$ENV_FILE" ] || die "this checkout is not set up yet (no .env)." \
+    "Start with:  $FLUIDBOX_CLI_NAME quickstart"
+  FLUIDBOX_ADMIN_TOKEN="$(env_get "$ENV_FILE" FLUIDBOX_ADMIN_TOKEN)"
+  export FLUIDBOX_ADMIN_TOKEN
+fi
+if [ -z "${FLUIDBOX_API_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+  url="$(env_get "$ENV_FILE" FLUIDBOX_API_URL)"
+  if [ -z "$url" ]; then
+    bind="$(env_get "$ENV_FILE" FLUIDBOX_BIND)"
+    url="http://127.0.0.1:${bind##*:}"
+    [ -n "$bind" ] || url="http://127.0.0.1:8787"
+  fi
+  export FLUIDBOX_API_URL="$url"
+fi
+
+exec "$BIN" "$@"

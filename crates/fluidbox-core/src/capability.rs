@@ -555,11 +555,18 @@ pub fn validate_requirements(reqs: &[ConnectionRequirement]) -> Result<(), Strin
                 req.slot
             ));
         }
-        if !(req.connector.url.starts_with("http://") || req.connector.url.starts_with("https://"))
+        // The device connector is the one non-http(s) selector: a device is
+        // reached by its own long-poll, never dialled, so it has no URL to name.
+        // Exact equality, not a scheme prefix — `fluidbox://` is not a namespace.
+        let url = &req.connector.url;
+        if !(url.starts_with("http://")
+            || url.starts_with("https://")
+            || crate::device::is_device_connector(url))
         {
             return Err(format!(
-                "requirement slot '{}': connector.url must be http(s)",
-                req.slot
+                "requirement slot '{}': connector.url must be http(s) or the device connector '{}'",
+                req.slot,
+                crate::device::DEVICE_CONNECTOR_URL
             ));
         }
         if let Some(slug) = &req.connector.slug {
@@ -1049,6 +1056,29 @@ mod tests {
         let mut r = req_ok();
         r.required_tools = (0..65).map(|i| format!("t{i}")).collect();
         assert!(validate_requirements(&[r]).is_err(), ">64 tools");
+    }
+
+    #[test]
+    fn requirement_accepts_exactly_the_device_connector_url() {
+        let mut r = req_ok();
+        r.connector.url = crate::device::DEVICE_CONNECTOR_URL.into();
+        r.required_tools = vec!["get_health".into()];
+        validate_requirements(&[r]).unwrap();
+
+        // The exception is one exact value, not a scheme: neighbours stay refused.
+        for bad in [
+            "fluidbox://other",
+            "device://x",
+            "fluidbox://device/",
+            "FLUIDBOX://device",
+        ] {
+            let mut r = req_ok();
+            r.connector.url = bad.into();
+            assert!(
+                validate_requirements(&[r]).is_err(),
+                "connector.url '{bad}' must reject"
+            );
+        }
     }
 
     #[test]

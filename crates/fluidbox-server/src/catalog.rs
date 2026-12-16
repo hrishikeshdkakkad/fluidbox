@@ -466,6 +466,9 @@ async fn connect_entry(
                 // Ownership is passed to `create_mcp_http_connection` via the
                 // `owner` arg, not this request body.
                 owner: None,
+                capabilities: None,
+                platform: None,
+                client_version: None,
             };
             let created = crate::connections::create_mcp_http_connection(
                 state,

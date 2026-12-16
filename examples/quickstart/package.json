@@ -1,0 +1,9 @@
+{
+  "name": "quickstart-sample",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The sample repository `./fluidbox quickstart` hands to an agent: one bug, one failing test.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

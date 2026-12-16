@@ -52,7 +52,21 @@ pub async fn photograph_connection(
         crate::broker::discover_snapshot(state, scope, &conn, endpoint_url)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let tools_json = serde_json::to_value(&tools)?;
+    record_snapshot(state, scope, &conn, &protocol_version, &tools).await
+}
+
+/// Append one snapshot row for `conn` from an already-known tool surface: the
+/// 2 MiB ceiling, the digest, and the generation-guarded INSERT. Shared by the
+/// MCP photograph above (after discovery) and device enrollment
+/// (`devices::enroll`, whose surface is the static catalog — no discovery).
+pub(crate) async fn record_snapshot(
+    state: &AppState,
+    scope: TenantScope,
+    conn: &fluidbox_db::IntegrationConnectionRow,
+    protocol_version: &str,
+    tools: &[ToolSnapshot],
+) -> ApiResult<fluidbox_db::ConnectionToolSnapshotRow> {
+    let tools_json = serde_json::to_value(tools)?;
     // R3.3: reject a surface whose SERIALIZED size exceeds the same 2 MiB ceiling
     // fluidbox-core enforces on bundle definitions — a snapshot is frozen into
     // every bound run's RunSpec jsonb. (The discovery rpc path also caps the
@@ -64,7 +78,7 @@ pub async fn photograph_connection(
             fluidbox_core::capability::MAX_DEFINITION_BYTES
         )));
     }
-    let digest = tools_digest(&tools);
+    let digest = tools_digest(tools);
     // The generation guard lives in the INSERT (it fires only when the connection
     // is still at `conn.authorization_generation`); a concurrent reconnect that
     // moved the generation, or a concurrent refresh that already took the next
@@ -75,7 +89,7 @@ pub async fn photograph_connection(
         scope,
         conn.id,
         conn.authorization_generation,
-        &protocol_version,
+        protocol_version,
         &tools_json,
         &digest,
     )
@@ -207,6 +221,14 @@ pub async fn refresh_tools(
     let conn =
         crate::connections::connection_for_mutation(&state, &principal, id, "refreshing tools for")
             .await?;
+    if conn.provider == fluidbox_core::device::DEVICE_PROVIDER {
+        // Nothing to discover: the surface is the static catalog, fixed when the
+        // device enrolled. Re-enroll to change what a device advertises.
+        return Err(ApiError::BadRequest(
+            "a device's tool surface is declared at enrollment — re-enroll the device to change it"
+                .into(),
+        ));
+    }
     let scope = principal.scope();
     let endpoint = refresh_endpoint_url(&state, scope, &conn).await?;
     let snap = photograph_connection(&state, scope, conn.id, &endpoint).await?;

@@ -218,6 +218,28 @@ if command -v docker >/dev/null 2>&1; then
   else
     ok "$EVAL renders the operator's admin token in every service that sets it"
   fi
+
+  # The dev gateway with NO LiteLLM database configured — the default. Compose
+  # cannot omit a variable, so the container is handed DATABASE_URL="", and
+  # current LiteLLM images refuse an empty value at boot and then crash-loop
+  # under `restart: unless-stopped`. So the property is not "the variable is
+  # absent" (it cannot be) but "something drops an empty one before the gateway
+  # reads it". When that was missing the dev stack's model gateway never came
+  # up and every live run failed at its first model call — while `just doctor`,
+  # the compose parse check above, and a `docker ps` glance all looked fine.
+  dev_rendered=$(ANTHROPIC_API_KEY=parse-check LITELLM_MASTER_KEY=parse-check \
+                 env -u LITELLM_DATABASE_URL docker compose -f "$DEV" config 2>/dev/null)
+  if printf '%s\n' "$dev_rendered" | grep -qE '^[[:space:]]*DATABASE_URL: ""[[:space:]]*$'; then
+    if printf '%s\n' "$dev_rendered" | grep -q 'unset DATABASE_URL'; then
+      ok "$DEV gateway drops an empty DATABASE_URL before LiteLLM reads it"
+    else
+      bad "$DEV hands the gateway an empty DATABASE_URL and nothing unsets it" \
+          "LiteLLM exits on DATABASE_URL=\"\" (\"unsupported scheme '<missing scheme>'\") and crash-loops" \
+          "keep the entrypoint wrapper on the litellm service, or stop passing the variable when it is empty"
+    fi
+  else
+    ok "$DEV gateway is not handed an empty DATABASE_URL"
+  fi
 else
   printf '  SKIP      %s\n' "docker absent — compose parse check not run"
 fi

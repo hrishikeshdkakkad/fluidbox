@@ -11,9 +11,14 @@ No Rust toolchain, no Node, no external Postgres:
 ```bash
 git clone https://github.com/hrishikeshdkakkad/fluidbox.git
 cd fluidbox
+export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32)   # required FIRST; there is no default
 docker compose -f deploy/docker-compose.eval.yml --profile runners pull
 ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d
 ```
+
+The token export has to come before `pull`: Compose interpolates the whole file
+for every command, so `pull` refuses with `required variable
+FLUIDBOX_ADMIN_TOKEN is missing a value` if it is not set yet.
 
 Open <http://localhost:3000> — the dashboard lives at `/app`, the control
 plane API at <http://localhost:8787>.
@@ -41,27 +46,42 @@ Two quirks worth knowing rather than debugging:
   reach the control plane via `host.docker.internal` — a loopback bind is
   unreachable from inside a container.
 
-**Eval only.** Defaults favor zero-setup over hardening: a bundled Postgres,
-a well-known admin token, no credential key (so credential-backed
-integrations and webhook ingress stay disabled). Try the run loop with it;
-do not expose it to a network.
+**Eval only.** Defaults favor zero-setup over hardening: a bundled Postgres
+and no credential key (so credential-backed integrations and webhook ingress
+stay disabled). The admin token you exported is the only control in front of
+an API port published on all interfaces. Try the run loop with it; do not
+expose it to a network. The server runs in a container, so it cannot copy a
+repository path from your machine — give its runs a git URL.
 
 ## From source
 
-The developing-and-operating path — real secrets, your database, rebuilt
-images:
+The shortest path from a clone to a real run needs only Docker and a Rust
+toolchain:
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+./fluidbox quickstart    # Postgres + control plane + runner image, then a live agent on a sample repo
+./fluidbox run --repo /path/to/your/repo --task "what you want done"
+```
+
+`./fluidbox up`, `status`, `logs` and `down` manage that stack afterwards. The
+[getting started](./getting-started.md) guide walks it end to end.
+
+The full developing-and-operating loop adds the dashboard and the model
+gateway — real secrets, your database, rebuilt images:
 
 ```bash
 just setup          # idempotent: .env + secrets, web env, pnpm install, runner image
 just doctor         # preflight — validates every environment gotcha, prints the fix
-just db-up          # local Postgres container on 127.0.0.1:5433
-just gateway-up     # the pinned LiteLLM gateway (reads .env)
-just dev            # gateway + control plane + dashboard together
+just dev            # Postgres + (gateway, if .env routes through it) + control plane + dashboard
 ```
 
+Both use the same `.env`, the same Postgres container and the same port, so
+they are one stack rather than two: stop `./fluidbox`'s control plane
+(`./fluidbox down`) before `just dev` starts its own on `:8787`.
+
 `just sandbox-build` / `just codex-build` rebuild the runner images after
-editing `images/`. The [getting started](./getting-started.md) guide walks
-the first governed run end to end.
+editing `images/` (`./fluidbox up` rebuilds the Claude runner image for you).
 
 ## Where the isolation actually is
 
