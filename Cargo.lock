@@ -1727,6 +1727,7 @@ dependencies = [
  "chrono",
  "fluidbox-core",
  "fluidbox-obs",
+ "futures",
  "hex",
  "serde",
  "serde_json",

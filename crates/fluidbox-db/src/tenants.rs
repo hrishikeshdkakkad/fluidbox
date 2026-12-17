@@ -8,26 +8,46 @@ use uuid::Uuid;
 // ─── Tenants ──────────────────────────────────────────────────────────────
 
 pub async fn ensure_default_tenant(pool: &PgPool) -> sqlx::Result<Uuid> {
-    let id = Uuid::now_v7();
-    // Boot bootstrap under the audited bypass: this writes/updates the `tenants`
-    // registry ITSELF — possibly a pre-existing 'default' of unknown id via ON
-    // CONFLICT (name) — so there is no tenant scope to key on, and the tenants RLS
-    // policy's WITH CHECK would otherwise refuse the insert. The row IS the tenant.
-    let mut tx = worker_tx(pool).await?;
-    // Migration 0012 made `slug` NOT NULL; the boot tenant owns slug 'default'.
-    // On a live DB the migration backfilled it already — this keeps a fresh DB
-    // and any hand-edited row converged.
-    let row = sqlx::query(
-        "insert into tenants (id, name, slug) values ($1, 'default', 'default')
-         on conflict (name) do update set slug = excluded.slug
-         returning id",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let out = row.get("id");
-    tx.commit().await?;
-    Ok(out)
+    // #265: `ON CONFLICT (name)` arbitrates only the `name` index. When the very
+    // first bootstrap runs concurrently (replicas booting against a new database,
+    // or parallel tests), the loser can collide on `tenants_slug` instead and get
+    // 23505 rather than the update path. A fresh transaction has a new snapshot
+    // that sees the winner's committed row, so ONE retry takes the `name` path.
+    // A second 23505 is not this race (e.g. a hand-edited row holding slug
+    // 'default' under another name) and surfaces unchanged. The retry stays in
+    // this function so the bypass inventory (`system_worker` docs) is unchanged.
+    let mut retried = false;
+    loop {
+        let id = Uuid::now_v7();
+        // Boot bootstrap under the audited bypass: this writes/updates the `tenants`
+        // registry ITSELF — possibly a pre-existing 'default' of unknown id via ON
+        // CONFLICT (name) — so there is no tenant scope to key on, and the tenants RLS
+        // policy's WITH CHECK would otherwise refuse the insert. The row IS the tenant.
+        let mut tx = worker_tx(pool).await?;
+        // Migration 0012 made `slug` NOT NULL; the boot tenant owns slug 'default'.
+        // On a live DB the migration backfilled it already — this keeps a fresh DB
+        // and any hand-edited row converged.
+        let upsert = sqlx::query(
+            "insert into tenants (id, name, slug) values ($1, 'default', 'default')
+             on conflict (name) do update set slug = excluded.slug
+             returning id",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await;
+        match upsert {
+            Ok(row) => {
+                let out = row.get("id");
+                tx.commit().await?;
+                return Ok(out);
+            }
+            // Dropping `tx` rolls the failed attempt back before the retry.
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() && !retried => {
+                retried = true;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 // ─── Per-tenant DEKs (Phase D envelope sealing, #32) ────────────────────────
@@ -326,4 +346,88 @@ pub async fn rotate_tenant_llm_key(
     .await?;
     tx.commit().await?;
     Ok(old)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+    use sqlx::postgres::PgPoolOptions;
+
+    /// #265: concurrent FIRST calls against an empty `tenants` table must all
+    /// succeed and agree on one id. Before the fix the loser of the insert race
+    /// collided on `tenants_slug` — not the `ON CONFLICT (name)` arbiter — and got
+    /// a 23505 instead of the update path. Only a never-bootstrapped database can
+    /// reach it, so this runs against a scratch database of its own.
+    #[tokio::test]
+    async fn concurrent_bootstrap_of_an_empty_database_converges_on_one_tenant() {
+        let Ok(url) = std::env::var("DATABASE_URL") else {
+            eprintln!("skipping: DATABASE_URL not set");
+            return;
+        };
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .expect("connect admin");
+        let dbname = format!("fbx_tenant_race_{}", Uuid::now_v7().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {dbname}")))
+            .execute(&admin)
+            .await
+            .expect("create scratch db");
+        // postgres://…/<db>[?params] → same server, scratch db.
+        let (base, params) = url
+            .split_once('?')
+            .map_or((url.as_str(), None), |(b, p)| (b, Some(p)));
+        let (prefix, _) = base.rsplit_once('/').expect("url has a db path");
+        let scratch_url = match params {
+            Some(p) => format!("{prefix}/{dbname}?{p}"),
+            None => format!("{prefix}/{dbname}"),
+        };
+
+        let body = std::panic::AssertUnwindSafe(async {
+            let pool = crate::pool::test_connect(&scratch_url)
+                .await
+                .expect("migrate scratch db");
+            // The race needs an empty table each time and is timing-dependent,
+            // so race many rounds rather than trusting one.
+            for round in 0..25 {
+                sqlx::query("delete from tenants")
+                    .execute(&pool)
+                    .await
+                    .expect("empty tenants");
+                // One task, ten connections: the race is between connections,
+                // so polling the calls concurrently here is enough.
+                let calls = (0..10).map(|_| ensure_default_tenant(&pool));
+                let ids: Vec<Uuid> = futures::future::join_all(calls)
+                    .await
+                    .into_iter()
+                    .map(|r| r.unwrap_or_else(|e| panic!("round {round}: {e}")))
+                    .collect();
+                assert!(
+                    ids.windows(2).all(|w| w[0] == w[1]),
+                    "round {round}: ids diverged: {ids:?}"
+                );
+                let rows: i64 = sqlx::query_scalar("select count(*) from tenants")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(rows, 1, "round {round}: exactly one default tenant");
+            }
+            pool.close().await;
+        })
+        .catch_unwind()
+        .await;
+
+        // Cleanup runs on both paths; then a failure surfaces unchanged.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "drop database {dbname} with (force)"
+        )))
+        .execute(&admin)
+        .await
+        .expect("drop scratch db");
+        if let Err(panic) = body {
+            std::panic::resume_unwind(panic);
+        }
+    }
 }
