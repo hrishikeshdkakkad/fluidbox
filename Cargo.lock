@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-catalog-import"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-db"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-loadgen"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-obs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "regex",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-provider"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-provider-k8s"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-server"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "fluidbox-workspace"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5797,7 +5797,7 @@ dependencies = [
 
 [[package]]
 name = "workspaced"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fluidbox-workspace",
  "hex",
