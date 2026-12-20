@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Agent,
   apiGetCached,
+  apiGet,
+  ApiError,
   apiPost,
+  errorDetail,
   BundleRef,
   Connection,
   ConnectionRequirement,
@@ -26,19 +29,20 @@ import {
 } from "../lib/network";
 import { NetworkRequestEditor } from "./NetworkRequestEditor";
 import { AddServerWizard } from "../app/capabilities/AddServerWizard";
-import { defaultModelFor, modelsFor, useHarnesses } from "../lib/harnesses";
+import { defaultModelFor, modelsFor, useModelCatalog } from "../lib/harnesses";
 import {
   clearComposerUrl,
   composerHref,
   readComposerUrl,
   writeComposerUrl,
 } from "../lib/composer-url";
-import { CopyBlock, TemplateChips } from "./AutomationContract";
-import { buildCurl, classifyVariables } from "../lib/automation-contract";
-import { useAuthMe } from "../lib/useAuthMe";
+import { TemplateChips } from "./AutomationContract";
+import { ApiPreview, ComposerSection, SpecRow, type MintedAutomation } from "./RunComposerPanels";
+import { useComposerIdentity } from "../lib/useComposerIdentity";
 import { AppPicker } from "./AppPicker";
 import { HarnessPicker } from "./HarnessPicker";
-import { describeSchedule, localTimezone, parseCron, ScheduleBuilder } from "./ScheduleBuilder";
+import { preferredAgent, rememberAgent } from "../lib/agent-selection";
+import { DEFAULT_CRON, describeSchedule, localTimezone, parseCron, ScheduleBuilder } from "./ScheduleBuilder";
 import {
   draftToInput,
   emptyDraft,
@@ -47,91 +51,20 @@ import {
   WorkspacePicker,
 } from "./WorkspacePicker";
 import { ModalShell } from "./bits";
+import { AgentMark } from "./AgentMark";
+import { TaskBox } from "./TaskBox";
+import type { AuthMe, Session } from "../lib/api";
+import { agentRevisionInput } from "../lib/agent-revision-input";
 import { useSessionDraft } from "../lib/useSessionDraft";
+import { composerDraftKey, readSessionDraft, storeSessionDraft, workspaceDrafts } from "../lib/session-draft";
+import {
+  hasAgentDraft, hasComposerDraft, seedRunComposer,
+  type AgentChoice, type RunMode, type RunComposerDraft, type TriggerKind, type PendingAgentSwitch,
+} from "../lib/run-composer-draft";
 
-export type RunMode = "once" | "automation";
-type TriggerKind = "api" | "schedule" | "event";
-type AgentChoice = "existing" | "new";
-type PendingAgentSwitch =
-  | { choice: "existing"; name: string }
-  | { choice: "new" };
-
-interface RunComposerDraft {
-  version: 1;
-  mode: RunMode;
-  task: string;
-  autonomous: boolean;
-  agentChoice: AgentChoice;
-  selectedAgentName: string;
-  revisionTouched: boolean;
-  newAgentName: string;
-  description: string;
-  harness: string;
-  model: string;
-  systemPrompt: string;
-  /** New-agent policy attachment (spec A); absent in pre-attachment drafts. */
-  policyName?: string;
-  /** Guardrail-preset rules switch for an EXISTING agent (rides the appended
-   *  revision as `policy`); null/absent = keep the agent's own rules. */
-  policyOverride?: string | null;
-  workspace: WorkspaceDraft;
-  pins: BundleRef[];
-  requirements: ConnectionRequirement[];
-  bindings: Record<string, string>;
-  kind: TriggerKind;
-  automationName: string;
-  allowTask: boolean;
-  allowWorkspace: boolean;
-  callbackUrl: string;
-  concurrency: string;
-  cron: string;
-  timezone: string;
-  missedPolicy: string;
-  connection: string;
-  repositories: string;
-  evOpened: boolean;
-  evReopened: boolean;
-  evSync: boolean;
-  pubComment: boolean;
-  pubCheck: boolean;
-  capabilityKeepList: string;
-  /** The per-run "offline only" narrowing; optional so pre-narrowing drafts
-   *  still validate (no `version` bump, no validator requirement). */
-  offlineOnly?: boolean;
-  /** The new agent's declared egress. Optional for the same reason as
-   *  `offlineOnly`: drafts stored before this field must still validate. */
-  agentNetwork?: NetworkRequest;
-}
-
-function isRunComposerDraft(value: unknown): value is RunComposerDraft {
-  if (!value || typeof value !== "object") return false;
-  const draft = value as Partial<RunComposerDraft>;
-  return (
-    draft.version === 1 &&
-    (draft.mode === "once" || draft.mode === "automation") &&
-    (draft.agentChoice === "existing" || draft.agentChoice === "new") &&
-    typeof draft.task === "string" &&
-    !!draft.workspace &&
-    typeof draft.workspace === "object" &&
-    Array.isArray(draft.pins) &&
-    Array.isArray(draft.requirements)
-  );
-}
-
-export interface MintedAutomation {
-  subscription: TriggerSubscription;
-  token: string;
-  callback_secret: string | null;
-  ingress_path?: string | null;
-  rotated?: boolean;
-  /** Absolute, caller-facing URLs resolved by the control plane from
-   *  FLUIDBOX_PUBLIC_URL. The dashboard cannot derive these — it reaches the
-   *  API through a same-origin proxy — so the server hands them over. */
-  base_url?: string | null;
-  invoke_url?: string | null;
-  poll_url_template?: string | null;
-  ingress_url?: string | null;
-}
+export { ShowAutomationSecrets } from "./RunComposerPanels";
+export type { MintedAutomation } from "./RunComposerPanels";
+export type { RunMode } from "../lib/run-composer-draft";
 
 function workspaceSummary(workspace: WorkspaceDraft): string {
   if (workspace.mode === "scratch") return "Scratch sandbox";
@@ -143,73 +76,156 @@ function workspaceSummary(workspace: WorkspaceDraft): string {
   return "Agent default";
 }
 
-export function RunComposer({
-  initialMode = "once",
+interface RunComposerProps {
+  /** Inline workspace launches share validation and submission with the full editor. */
+  inline?: { recent: Session[]; created: Agent | null; firstRun: boolean };
+  fromRun?: { agent: string; task: string };
+  initialMode?: RunMode;
+  agentOnly?: boolean;
+  onClose: () => void;
+  onRunCreated: (id: string) => void;
+  onAutomationCreated: (minted: MintedAutomation) => void;
+  onAgentCreated?: (agent: Agent) => void;
+}
+
+export function RunComposer(props: RunComposerProps) {
+  const { identity, checking, error, surfaceId } = useComposerIdentity();
+  if (!identity && !error) return <p role="status">Checking your browser session…</p>;
+  return <>
+    {error && <p role="alert" className="err">Could not verify this browser session. Reload to try again.</p>}
+    {identity && (
+      <div data-composer-surface={surfaceId} hidden={checking || error} style={checking || error ? undefined : { display: "contents" }}>
+        <AuthenticatedComposer key={`${identity.scope}:${identity.epoch}`} {...props} {...identity} surfaceId={surfaceId} />
+      </div>
+    )}
+  </>;
+}
+
+function AuthenticatedComposer({
+  scope,
+  epoch,
+  ...props
+}: RunComposerProps & { me: AuthMe; scope: string | null; epoch: number; surfaceId: string }) {
+  const { inline, fromRun, agentOnly, initialMode = fromRun ? "automation" : "once" } = props;
+  const createdId = inline?.created?.id;
+  const drafts = scope && inline ? workspaceDrafts(scope, createdId) : null;
+  const viewKey = drafts?.viewKey;
+  const [workspaceView, setWorkspaceView] = useState(() =>
+    !createdId && !!viewKey && readSessionDraft(viewKey) === true);
+  useEffect(() => {
+    if (viewKey && createdId) storeSessionDraft(viewKey, false, epoch);
+  }, [createdId, epoch, viewKey]);
+  const showHandoff = !workspaceView && (!!createdId || drafts?.handoffDraft != null);
+  const draftKey = !scope || fromRun ? null
+    : drafts ? (showHandoff ? drafts.handoffKey : drafts.workspaceKey)
+    : composerDraftKey(scope, agentOnly ? "new-agent" : `run-composer:${initialMode}`);
+  const switchDraft = (toWorkspace: boolean) => {
+    if (viewKey) storeSessionDraft(viewKey, toWorkspace, epoch);
+    setWorkspaceView(toWorkspace);
+  };
+  const otherDraft = showHandoff ? drafts?.workspaceDraft : drafts?.handoffDraft;
+  return <ComposerForm key={draftKey ?? (showHandoff ? "first-task" : "form")} {...props} initialMode={initialMode}
+    saved={draftKey ? readSessionDraft(draftKey) : null} draftKey={draftKey} epoch={epoch}
+    activeHandoffKey={drafts?.activeKey ?? null} handoffId={showHandoff ? drafts?.handoffId ?? null : null}
+    otherDraft={otherDraft == null ? undefined : {
+      label: workspaceView ? "Resume first task" : "Resume previous workspace draft",
+      onClick: () => switchDraft(!workspaceView),
+    }}
+    inline={inline && { ...inline, created: showHandoff ? inline.created : null }} />;
+}
+
+function ComposerForm({
+  inline,
+  fromRun,
+  initialMode,
   agentOnly = false,
   onClose,
   onRunCreated,
   onAutomationCreated,
   onAgentCreated,
-}: {
-  initialMode?: RunMode;
-  agentOnly?: boolean;
-  onClose: () => void;
-  onRunCreated: () => void;
-  onAutomationCreated: (minted: MintedAutomation) => void;
-  onAgentCreated?: () => void;
+  me,
+  surfaceId,
+  saved,
+  draftKey,
+  epoch,
+  activeHandoffKey,
+  handoffId,
+  otherDraft,
+}: RunComposerProps & {
+  me: AuthMe;
+  surfaceId: string;
+  saved: unknown;
+  draftKey: string | null;
+  epoch: number;
+  activeHandoffKey: string | null;
+  handoffId: string | null;
+  otherDraft?: { label: string; onClick: () => void };
+  initialMode: RunMode;
 }) {
-  const me = useAuthMe();
-  const { harnesses, loading: harnessesLoading, error: harnessesError, reload: reloadHarnesses } = useHarnesses();
+  const { harnesses, network: deploymentNetwork, loading: harnessesLoading, error: harnessesError, reload: reloadHarnesses } = useModelCatalog();
   const formRef = useRef<HTMLDivElement>(null);
 
-  const [mode, setMode] = useState<RunMode>(initialMode);
-  const [task, setTask] = useState("");
-  const [autonomous, setAutonomous] = useState(false);
+  const ownsUrl = !inline && !fromRun;
+  const created = inline?.created;
+  const [{ initial, pendingSwitch }] = useState(() => seedRunComposer({
+    mode: initialMode, agentOnly, agent: created?.name ?? fromRun?.agent, task: fromRun?.task,
+  }, saved, ownsUrl ? readComposerUrl(new URLSearchParams(window.location.search)) : {}));
+
+  const [editing, setEditing] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [loadedAgent, setLoadedAgent] = useState("");
+  const [baseRev, setBaseRev] = useState(initial.baseRev);
+  const [baseSystemPrompt, setBaseSystemPrompt] = useState(initial.baseSystemPrompt ?? "");
+  const [mode, setMode] = useState<RunMode>(initial.mode);
+  const [task, setTask] = useState(initial.task);
+  const [autonomyRequested, setAutonomous] = useState(initial.autonomous);
+  const [autonomyForbidden, setAutonomyForbidden] = useState(false);
+  const autonomous = autonomyRequested && !autonomyForbidden;
 
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(true);
-  const [agentChoice, setAgentChoice] = useState<AgentChoice>(agentOnly ? "new" : "existing");
-  const [selectedAgentName, setSelectedAgentName] = useState("");
+  const [agentChoice, setAgentChoice] = useState<AgentChoice>(initial.agentChoice);
+  const [selectedAgentName, setSelectedAgentName] = useState(initial.selectedAgentName);
   const [revisionLoading, setRevisionLoading] = useState(false);
-  const [revisionTouched, setRevisionTouched] = useState(false);
+  const [revisionTouched, setRevisionTouched] = useState(initial.revisionTouched);
   // A run may only NARROW what the agent declared, so the sole choice this
   // control offers is inherit-or-offline. `declaredNetwork` is the selected
   // agent's latest-revision declaration, captured from the same fetch that
   // shreds the revision into the fields above (see the revision effect).
-  const [offlineOnly, setOfflineOnly] = useState(false);
+  const [offlineOnly, setOfflineOnly] = useState(initial.offlineOnly ?? false);
   const [declaredNetwork, setDeclaredNetwork] = useState<NetworkRequest | null>(null);
   /** Which agent `declaredNetwork` (and the narrowing chosen against it)
    *  belongs to. A ref, not state: it decides what the load effect below may
    *  reset without being a reason to re-run it. */
-  const loadedDeclarationFor = useRef<string | null>(null);
+  const loadedDeclarationFor = useRef<string | null>(initial.selectedAgentName || null);
   // The NEW agent's declaration. Distinct from `declaredNetwork` above, which
   // is what an EXISTING agent already declares: this one is authored here,
   // because agent creation had no way to declare egress and a created agent
   // therefore started offline with nothing on screen saying so.
-  const [agentNetwork, setAgentNetwork] = useState<NetworkRequest>(OFFLINE_REQUEST);
+  const [agentNetwork, setAgentNetwork] = useState<NetworkRequest>(initial.agentNetwork ?? OFFLINE_REQUEST);
 
-  const [newAgentName, setNewAgentName] = useState("");
-  const [description, setDescription] = useState("");
-  const [harness, setHarness] = useState("claude-agent-sdk");
-  const [model, setModel] = useState("claude-haiku-4-5");
-  const [systemPrompt, setSystemPrompt] = useState("");
+  const [newAgentName, setNewAgentName] = useState(initial.newAgentName);
+  const [description, setDescription] = useState(initial.description);
+  const [harness, setHarness] = useState(initial.harness);
+  const [model, setModel] = useState(initial.model);
+  const [systemPrompt, setSystemPrompt] = useState(initial.systemPrompt);
   // Spec A (design §4.8): the policy select replaces the old hardcoded
   // "default", and the governing policy's autonomy_summary gates the autonomy
   // toggle instead of letting the server 400 at submit.
-  const [policyName, setPolicyName] = useState("default");
+  const [policyName, setPolicyName] = useState(initial.policyName ?? "default");
   const [agentPolicyId, setAgentPolicyId] = useState<string | null>(null);
   // Guardrail presets can switch an EXISTING agent's rules; the switch rides
   // the same appended revision as any other change (AddRevision.policy).
-  const [policyOverride, setPolicyOverride] = useState<string | null>(null);
+  const [policyOverride, setPolicyOverride] = useState<string | null>(initial.policyOverride ?? null);
   const [policies, setPolicies] = useState<PolicySummary[]>([]);
   const [policiesError, setPoliciesError] = useState("");
-  const [workspace, setWorkspace] = useState<WorkspaceDraft>(emptyDraft("scratch"));
-  const [pins, setPins] = useState<BundleRef[]>([]);
+  const [workspace, setWorkspace] = useState<WorkspaceDraft>(initial.workspace);
+  const [pins, setPins] = useState<BundleRef[]>(initial.pins);
   // Phase C: the selected revision's declared brokered connection requirements,
   // and the invoking user's explicit per-slot binding overrides (slot →
   // connection id; "" = resolve automatically). Bindings ride POST /sessions.
-  const [requirements, setRequirements] = useState<ConnectionRequirement[]>([]);
-  const [bindings, setBindings] = useState<Record<string, string>>({});
+  const [requirements, setRequirements] = useState<ConnectionRequirement[]>(initial.requirements);
+  const [bindings, setBindings] = useState<Record<string, string>>(initial.bindings);
   const [bindableConnections, setBindableConnections] = useState<Connection[]>([]);
   const [bindingConnectionsError, setBindingConnectionsError] = useState("");
   const [capabilityRefresh, setCapabilityRefresh] = useState(0);
@@ -222,33 +238,30 @@ export function RunComposer({
   const [customizeSetup, setCustomizeSetup] = useState(false);
   // Guardrails: show the raw rules/approvals axes under the presets.
   const [customGuardrails, setCustomGuardrails] = useState(false);
-  const [pendingAgentSwitch, setPendingAgentSwitch] = useState<PendingAgentSwitch | null>(null);
+  const [pendingAgentSwitch, setPendingAgentSwitch] = useState<PendingAgentSwitch | null>(pendingSwitch);
 
-  const [kind, setKind] = useState<TriggerKind>("api");
-  const [automationName, setAutomationName] = useState("");
-  const [allowTask, setAllowTask] = useState(false);
-  const [allowWorkspace, setAllowWorkspace] = useState(false);
-  const [callbackUrl, setCallbackUrl] = useState("");
-  const [concurrency, setConcurrency] = useState("allow");
-  const [cron, setCron] = useState("");
-  const [timezone, setTimezone] = useState(localTimezone);
-  const [missedPolicy, setMissedPolicy] = useState("skip");
+  const [kind, setKind] = useState<TriggerKind>(initial.kind);
+  const [automationName, setAutomationName] = useState(initial.automationName);
+  const [allowTask, setAllowTask] = useState(initial.allowTask);
+  const [allowWorkspace, setAllowWorkspace] = useState(initial.allowWorkspace);
+  const [callbackUrl, setCallbackUrl] = useState(initial.callbackUrl);
+  const [concurrency, setConcurrency] = useState(initial.concurrency);
+  const [cron, setCron] = useState(initial.cron);
+  const [timezone, setTimezone] = useState(initial.timezone);
+  const [missedPolicy, setMissedPolicy] = useState(initial.missedPolicy);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [eventConnectionsError, setEventConnectionsError] = useState("");
-  const [connection, setConnection] = useState("");
-  const [repositories, setRepositories] = useState("");
-  const [evOpened, setEvOpened] = useState(true);
-  const [evReopened, setEvReopened] = useState(true);
-  const [evSync, setEvSync] = useState(false);
-  const [pubComment, setPubComment] = useState(true);
-  const [pubCheck, setPubCheck] = useState(false);
-  const [capabilityKeepList, setCapabilityKeepList] = useState("");
+  const [connection, setConnection] = useState(initial.connection);
+  const [repositories, setRepositories] = useState(initial.repositories);
+  const [evOpened, setEvOpened] = useState(initial.evOpened);
+  const [evReopened, setEvReopened] = useState(initial.evReopened);
+  const [evSync, setEvSync] = useState(initial.evSync);
+  const [pubComment, setPubComment] = useState(initial.pubComment);
+  const [pubCheck, setPubCheck] = useState(initial.pubCheck);
+  const [capabilityKeepList, setCapabilityKeepList] = useState(initial.capabilityKeepList);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  const draftKey = agentOnly
-    ? "fluidbox:draft:new-agent"
-    : "fluidbox:draft:run-composer";
   const draft = useMemo<RunComposerDraft>(
     () => ({
       version: 1,
@@ -258,6 +271,8 @@ export function RunComposer({
       agentChoice,
       selectedAgentName,
       revisionTouched,
+      baseRev,
+      baseSystemPrompt,
       newAgentName,
       description,
       harness,
@@ -290,145 +305,28 @@ export function RunComposer({
       agentNetwork,
     }),
     [
-      mode, task, autonomous, agentChoice, selectedAgentName, revisionTouched, newAgentName,
+      mode, task, autonomous, agentChoice, selectedAgentName, revisionTouched, baseRev, baseSystemPrompt, newAgentName,
       description, harness, model, systemPrompt, policyName, policyOverride, workspace, pins, requirements, bindings, kind,
       automationName, allowTask, allowWorkspace, callbackUrl, concurrency, cron, timezone,
       missedPolicy, connection, repositories, evOpened, evReopened, evSync, pubComment, pubCheck,
       capabilityKeepList, offlineOnly, agentNetwork,
     ]
   );
-  // Loading an existing revision is not user input. Only persist agent fields
-  // when they belong to a new definition or the operator has actually edited
-  // the existing revision; this avoids creating phantom drafts on every open.
-  const hasAgentDefinitionDraft =
-    agentChoice === "new"
-      ? newAgentName.trim().length > 0 ||
-        description.trim().length > 0 ||
-        harness !== "claude-agent-sdk" ||
-        model !== "claude-haiku-4-5" ||
-        systemPrompt.trim().length > 0 ||
-        workspace.mode !== "scratch" ||
-        pins.length > 0 ||
-        requirements.length > 0
-      : revisionTouched;
-  const hasDraft =
-    mode !== initialMode ||
-    task.trim().length > 0 ||
-    autonomous ||
-    hasAgentDefinitionDraft ||
-    automationName.trim().length > 0 ||
-    kind !== "api" ||
-    allowTask ||
-    allowWorkspace ||
-    callbackUrl.trim().length > 0 ||
-    concurrency !== "allow" ||
-    cron.trim().length > 0 ||
-    missedPolicy !== "skip" ||
-    repositories.trim().length > 0 ||
-    !evOpened ||
-    !evReopened ||
-    evSync ||
-    !pubComment ||
-    pubCheck ||
-    offlineOnly ||
-    agentNetwork.mode !== "offline" ||
-    capabilityKeepList.trim().length > 0;
-  const restoreDraft = useCallback((saved: RunComposerDraft) => {
-    if (!isRunComposerDraft(saved)) return;
-    setMode(saved.mode);
-    setTask(saved.task);
-    setAutonomous(saved.autonomous);
-    setAgentChoice(saved.agentChoice);
-    setSelectedAgentName(saved.selectedAgentName);
-    setRevisionTouched(saved.revisionTouched);
-    setNewAgentName(saved.newAgentName);
-    setDescription(saved.description);
-    setHarness(saved.harness);
-    setModel(saved.model);
-    setSystemPrompt(saved.systemPrompt);
-    setPolicyName(saved.policyName ?? "default");
-    setPolicyOverride(saved.policyOverride ?? null);
-    setWorkspace(saved.workspace);
-    setPins(saved.pins);
-    setRequirements(saved.requirements);
-    setBindings(saved.bindings);
-    setKind(saved.kind);
-    setAutomationName(saved.automationName);
-    setAllowTask(saved.allowTask);
-    setAllowWorkspace(saved.allowWorkspace);
-    setCallbackUrl(saved.callbackUrl);
-    setConcurrency(saved.concurrency);
-    setCron(saved.cron);
-    setTimezone(saved.timezone);
-    setMissedPolicy(saved.missedPolicy);
-    setConnection(saved.connection);
-    setRepositories(saved.repositories);
-    setEvOpened(saved.evOpened);
-    setEvReopened(saved.evReopened);
-    setEvSync(saved.evSync);
-    setPubComment(saved.pubComment);
-    setPubCheck(saved.pubCheck);
-    setCapabilityKeepList(saved.capabilityKeepList);
-    setOfflineOnly(saved.offlineOnly ?? false);
-    // The restored narrowing belongs to the restored agent. Recording that here
-    // is what lets the load effect fetch this agent's declaration WITHOUT
-    // reading the restore as a change of selection — which is precisely how a
-    // reload used to throw the operator's "offline only" choice away.
-    loadedDeclarationFor.current = saved.selectedAgentName || null;
-    setAgentNetwork(saved.agentNetwork ?? OFFLINE_REQUEST);
-  }, []);
-  const clearDraft = useSessionDraft({
-    key: draftKey,
-    value: draft,
-    onRestore: restoreDraft,
-    shouldPersist: hasDraft,
-  });
-
-  // ── Selections live in the address bar ────────────────────────────────
-  // A configured run is now linkable: every discrete choice rides the query
-  // string, so a reload keeps it, the back button means something, and one
-  // person can send another the exact configuration they are looking at.
-  // Free text (task, prompts, names) deliberately stays out — see
-  // lib/composer-url.ts for why.
-  const urlSeed = useMemo(
-    () =>
-      typeof window === "undefined"
-        ? {}
-        : readComposerUrl(new URLSearchParams(window.location.search)),
-    []
+  const hasAgentDefinitionDraft = hasAgentDraft(draft);
+  const hasDraft = hasComposerDraft(draft, initialMode);
+  const clearDraft = useSessionDraft(
+    draftKey, hasDraft || (handoffId && saved !== null) ? draft : null, epoch, activeHandoffKey, handoffId,
   );
-  const mountedPath = useRef(typeof window === "undefined" ? "" : window.location.pathname);
-
-  // Declared AFTER useSessionDraft on purpose: effects run in order, so the
-  // draft restores first and the URL then overrides the keys it names. An
-  // explicit link should beat a stale draft left in this tab.
-  useEffect(() => {
-    if (urlSeed.mode) setMode(urlSeed.mode);
-    if (urlSeed.agentChoice && !agentOnly) setAgentChoice(urlSeed.agentChoice);
-    if (urlSeed.agent) setSelectedAgentName(urlSeed.agent);
-    if (urlSeed.harness) setHarness(urlSeed.harness);
-    if (urlSeed.model) setModel(urlSeed.model);
-    if (urlSeed.policy) setPolicyName(urlSeed.policy);
-    if (urlSeed.approvals) setAutonomous(urlSeed.approvals === "auto");
-    if (urlSeed.trigger) setKind(urlSeed.trigger);
-    // Only the MODE comes from the URL; a repository or path already restored
-    // from the draft is not a selection this module owns, so it survives.
-    const wsMode = urlSeed.workspace;
-    if (wsMode) {
-      setWorkspace((current) => (current.mode === wsMode ? current : { ...current, mode: wsMode }));
-    }
-    // Mount-only: the URL seeds state once, then state owns the URL (below).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const mountedPath = useRef(window.location.pathname);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!ownsUrl || typeof window === "undefined") return;
     const search = writeComposerUrl(
       {
         compose: agentOnly ? "agent" : "run",
         mode: agentOnly ? undefined : mode,
         agentChoice,
-        agent: selectedAgentName,
+        agent: agentChoice === "existing" ? selectedAgentName : undefined,
         harness,
         model,
         policy: policyName,
@@ -442,6 +340,7 @@ export function RunComposer({
     window.history.replaceState({}, "", composerHref(window.location.pathname, search));
   }, [
     agentOnly,
+    ownsUrl,
     mode,
     agentChoice,
     selectedAgentName,
@@ -453,18 +352,17 @@ export function RunComposer({
     kind,
   ]);
 
-  // Closing puts the address bar back the way it was found. Skipped when the
-  // page has navigated (a created run pushes to /app/activity) — rewriting the
-  // query of a route we just left would clobber the destination.
-  useEffect(() => {
-    const openedAt = mountedPath.current;
-    return () => {
-      if (typeof window === "undefined") return;
-      if (window.location.pathname !== openedAt) return;
-      const search = clearComposerUrl(new URLSearchParams(window.location.search));
-      window.history.replaceState({}, "", composerHref(window.location.pathname, search));
-    };
-  }, []);
+  // Next also routes native history writes. A cleanup during unmount can
+  // race router.push and send a successful launch straight back to Overview.
+  const clearAddress = () => {
+    if (!ownsUrl || window.location.pathname !== mountedPath.current) return;
+    const search = clearComposerUrl(new URLSearchParams(window.location.search));
+    window.history.replaceState({}, "", composerHref(window.location.pathname, search));
+  };
+  const finish = () => {
+    clearDraft();
+    clearAddress();
+  };
 
   // Policy summaries feed the attachment select AND the autonomy gate; the
   // server computed autonomy_summary — the browser only renders it.
@@ -491,7 +389,8 @@ export function RunComposer({
         if (response.agents.length === 0) {
           setAgentChoice("new");
         } else {
-          setSelectedAgentName((current) => current || response.agents[0].name);
+          const fallback = preferredAgent(response.agents);
+          setSelectedAgentName((current) => current || fallback.name);
         }
       })
       .catch((reason) => active && setErr(`Agents could not be loaded. ${String(reason)}`))
@@ -527,13 +426,15 @@ export function RunComposer({
           if (!active) return;
           const latest = response.revisions[0] ?? null;
           if (latest) {
+            setLoadedAgent(selected.name);
+            setBaseRev(latest.rev);
+            setBaseSystemPrompt(latest.system_prompt ?? "");
             setHarness(latest.harness);
             setModel(latest.model);
             setSystemPrompt(latest.system_prompt || "");
             setWorkspace(specToDraft(latest.default_workspace));
             setPins(latest.capability_bundles ?? []);
             setRequirements(latest.connection_requirements ?? []);
-            setBindings({}); // re-resolve automatically for the new agent
             setAgentPolicyId(latest.policy_id);
             setDeclaredNetwork(latest.network ?? null);
           }
@@ -592,6 +493,10 @@ export function RunComposer({
   const commitExistingAgent = (name: string) => {
     setAgentChoice("existing");
     setSelectedAgentName(name);
+    setLoadedAgent("");
+    setBindings({});
+    setBaseRev(undefined);
+    setBaseSystemPrompt("");
     setRevisionTouched(false);
     setPolicyOverride(null); // presets re-derive from the newly selected agent
     setPendingAgentSwitch(null);
@@ -637,20 +542,19 @@ export function RunComposer({
   // OFFER it: the server is the enforcer and answers 400, whereas disabling a
   // legitimate choice because a list has not arrived is a real cost for no
   // security gain. This gate exists to explain a refusal early, not to be one.
-  const autonomyForbidden = governingPolicy !== null && !governingPolicy.autonomy_summary?.permitted;
-
-  // A policy that forbids unattended runs FORCES supervised — merely disabling
-  // the toggle would trap a stale `true` and 400 at submit.
-  useEffect(() => {
-    if (autonomyForbidden && autonomous) setAutonomous(false);
-  }, [autonomous, autonomyForbidden]);
+  const policyForbidsAutonomy = governingPolicy !== null && !governingPolicy.autonomy_summary?.permitted;
+  if (policyForbidsAutonomy !== autonomyForbidden) {
+    // Reset the requested mode when entering a policy that requires supervision.
+    setAutonomyForbidden(policyForbidsAutonomy);
+    if (policyForbidsAutonomy) setAutonomous(false);
+  }
 
   // ── Guardrail presets ──────────────────────────────────────────────────
   // Rules (policy, on the revision) and approvals (autonomous, on the run)
   // are orthogonal axes with two dead-ish cells. The presets name the three
   // coherent bundles; Custom keeps the raw axes for anyone who wants them.
   // "Unrestricted" is resolved by NAME from the loaded summaries — if a
-  // deployment has no such policy, Free rein disables rather than inventing
+  // deployment has no such policy, Unrestricted disables rather than inventing
   // one.
   const UNRESTRICTED_RULES = "unrestricted";
   const unrestrictedPolicy =
@@ -740,6 +644,10 @@ export function RunComposer({
     else commitExistingAgent(pendingAgentSwitch.name);
   };
 
+  const grantWarning = agentChoice === "existing" && declaredNetwork &&
+    declaredNetwork.mode !== "offline" && deploymentNetwork?.supports_egress_grants === false &&
+    !(mode === "once" && offlineOnly);
+
   // One always-live gate instead of five per-step gates. The form is a single
   // surface now, so the primary action states what is still missing rather than
   // discovering it a step at a time. Order mirrors the form top-to-bottom so the
@@ -748,7 +656,7 @@ export function RunComposer({
     if (!agentOnly) {
       if (mode === "automation" && !automationName.trim()) return "Give this automation a unique name.";
       if (mode === "automation" && kind === "schedule" && !cron.trim()) {
-        return "Enter the schedule as a cron expression.";
+        return "Complete the schedule above.";
       }
       if (mode === "automation" && kind === "event" && eventConnectionsError) {
         return "Reload GitHub App connections before continuing.";
@@ -760,47 +668,59 @@ export function RunComposer({
       // Mirrors the server's dead-config rule (triggers.rs): an automation
       // with no task template and no caller override could never produce a
       // task. Catch it here so the button explains instead of a raw 400.
-      if (mode === "automation" && !task.trim() && !allowTask) {
+      if (mode === "automation" && kind === "api" && !task.trim() && !allowTask) {
         return "Describe the task, or allow the caller to provide one (under advanced controls).";
       }
       if (mode === "automation" && (kind === "schedule" || kind === "event") && !task.trim()) {
-        return "This trigger fires without a caller — write the task template it should run.";
+        return "Describe the task for each run.";
       }
     }
+    if (pendingAgentSwitch) return "Confirm which agent to use.";
     if (agentsLoading || revisionLoading) return "Loading the agent configuration…";
     if (agentChoice === "existing" && !selectedAgentName) return "Choose an agent or create one here.";
+    if (agentChoice === "existing" && !revisionTouched && loadedAgent !== selectedAgentName) {
+      return "Choose an available agent with a saved version.";
+    }
     if (agentChoice === "new" && !newAgentName.trim()) return "Give the new agent a name.";
+    if (agentChoice === "existing" && revisionTouched && baseRev === undefined) return "Reload the saved agent version before editing.";
+    if (agentChoice === "new" && agents.some(a => a.name === newAgentName.trim())) return "That agent name is already in use. Choose another name.";
     if (harnessesError) return "Reload the runtime catalog before continuing.";
-    if (harnessesLoading || harnesses.length === 0) return "Loading the runtime and model catalog…";
+    if (harnessesLoading) return "Loading the runtime and model catalog…";
     // A harness seeded by a URL or a draft may be one this deployment cannot
     // serve (an Anthropic-only gateway has no codex; the catalog says
     // `available: false` and the picker shows it disabled). Its model list is
     // empty, so without this the gate would read "Loading…" forever. Name the
     // problem; the person picks another runtime.
     const runtime = harnesses.find((h) => h.id === harness);
+    if (agentChoice === "new" && !runtime?.models.some(candidate => candidate.id === model)) {
+      return "Choose an available model.";
+    }
     if (runtime && !runtime.available) {
       return `The ${runtime.display_name} runtime is not available on this deployment.`;
     }
-    if (!model) return "Loading the runtime and model catalog…";
+    if (!model) return "Choose an available model.";
     if (workspace.mode === "local" && !workspace.path.trim()) return "Enter the local workspace path.";
     if (workspace.mode === "git" && !(workspace.repository || workspace.cloneUrl.trim())) {
       return "Choose a repository or provide its public clone URL.";
     }
     return "";
   }, [
-    agentOnly, mode, automationName, kind, cron, connection, eventConnectionsError, task, allowTask, agentsLoading, revisionLoading,
-    agentChoice, selectedAgentName, newAgentName, harnessesError, harnessesLoading, harnesses, harness,
+    agentOnly, mode, automationName, kind, cron, connection, eventConnectionsError, task, allowTask, agents, agentsLoading, revisionLoading,
+    pendingAgentSwitch, agentChoice, selectedAgentName, loadedAgent, revisionTouched, baseRev, newAgentName, harnessesError, harnessesLoading, harnesses, harness,
     model, workspace,
   ]);
 
   const submit = async () => {
+    if (busy || blockingIssue) return;
     setErr("");
     setBusy(true);
     let createdAgent: Agent | null = null;
+    let savedRevision: number | null = null;
     try {
       let runAgentName = selectedAgentName;
+      let expected = baseRev;
       if (agentChoice === "new") {
-        const response = await apiPost<{ agent: Agent }>("/agents", {
+        const response = await apiPost<{ agent: Agent; revision: Revision }>("/agents", {
           name: newAgentName.trim(),
           description: description.trim() || null,
           harness,
@@ -818,28 +738,29 @@ export function RunComposer({
           // screen the thing that actually takes effect.
           network: requestForWire(agentNetwork),
         });
+        expected = response.revision.rev;
         createdAgent = response.agent;
+        rememberAgent(response.agent.id);
         runAgentName = response.agent.name;
       } else if (revisionTouched) {
         const selected = agents.find((candidate) => candidate.name === selectedAgentName);
-        if (!selected) throw new Error("The selected agent is no longer available.");
-        await apiPost(`/agents/${selected.id}/revisions`, {
-          harness,
-          model,
-          system_prompt: systemPrompt.trim() || null,
-          default_workspace: draftToInput(workspace),
-          capability_bundles: pins.map((pin) => `${pin.name}@${pin.version}`),
-          ...(requirements.length > 0 ? { connection_requirements: requirements } : {}),
-          // A guardrail preset that switches rules rides the same revision;
-          // omitted, the revision inherits the agent's current policy.
-          ...(policyOverride !== null ? { policy: policyOverride } : {}),
-        });
+        if (!selected || baseRev === undefined) throw new Error("Reload the saved agent version before editing.");
+        const { revision } = await apiPost<{ revision: Revision }>(
+          `/agents/${selected.id}/revisions`, agentRevisionInput({
+            baseRev, harness, model, systemPrompt, baseSystemPrompt, workspace, pins, requirements,
+            policy: policyOverride ?? undefined,
+          }),
+        );
+        expected = savedRevision = revision.rev;
+        setBaseRev(revision.rev);
+        setBaseSystemPrompt(revision.system_prompt ?? "");
+        setPolicyOverride(null);
         setRevisionTouched(false);
       }
 
       if (agentOnly) {
-        clearDraft();
-        onAgentCreated?.();
+        finish();
+        if (createdAgent) onAgentCreated?.(createdAgent);
         return;
       }
 
@@ -849,20 +770,24 @@ export function RunComposer({
         // server re-verifies each (tenant, usable, connector match, snapshot)
         // and returns actionable 4xx messages we surface verbatim.
         const explicit = Object.fromEntries(
-          Object.entries(bindings).filter(([, connId]) => connId)
+          Object.entries(bindings).filter(([slot, connId]) =>
+            connId && requirements.some((req) => req.slot === slot && !req.organization_connection_id)
+          )
         );
         // Narrow-only: the sole network override this UI can send is offline.
         const narrowing = runNetworkOverride(offlineOnly);
         const body: Record<string, unknown> = {
-          agent: runAgentName,
+          agent: createdAgent?.id ?? agents.find(a => a.name === runAgentName)?.id ?? runAgentName,
+          expected_rev: expected,
           task: task.trim(),
           autonomous,
           ...(narrowing ? { network: narrowing } : {}),
         };
         if (Object.keys(explicit).length > 0) body.bindings = explicit;
-        await apiPost("/sessions", body);
-        clearDraft();
-        onRunCreated();
+        const response = await apiPost<{ session: Pick<Session, "id" | "agent_id"> }>("/sessions", body);
+        rememberAgent(response.session.agent_id);
+        finish();
+        onRunCreated(response.session.id);
         return;
       }
 
@@ -911,7 +836,8 @@ export function RunComposer({
         poll_url_template: string | null;
         ingress_url: string | null;
       }>("/triggers", body);
-      clearDraft();
+      finish();
+      rememberAgent(response.subscription.agent_id);
       onAutomationCreated(response);
     } catch (reason) {
       if (createdAgent) {
@@ -919,11 +845,23 @@ export function RunComposer({
         setSelectedAgentName(createdAgent.name);
         setAgentChoice("existing");
       }
-      setErr(String(reason));
+      if (agentChoice === "new" && !createdAgent && reason instanceof ApiError && reason.status === 409) {
+        apiGet<{ agent: Agent }>(`/agents/${encodeURIComponent(newAgentName.trim())}`)
+          .then(({ agent }) => setAgents((current) => [...current.filter((item) => item.id !== agent.id), agent]))
+          .catch(() => {});
+      }
+      const detail = errorDetail(reason);
+      setErr(savedRevision === null ? detail : `Saved agent version ${savedRevision}. ${detail}`);
       setBusy(false);
     }
   };
 
+  const conflictingAgent = agentChoice === "new"
+    ? agents.find((agent) => agent.name === newAgentName.trim())
+    : undefined;
+  const openExisting = conflictingAgent && (
+    <Link href={`/app/agents/${conflictingAgent.id}`} className="link">Open existing agent to edit</Link>
+  );
   const templateHint =
     kind === "schedule"
       ? "Saved with the automation. {{fire_time}} is filled in at each firing; any other {{name}} is refused at save (a schedule has no caller to supply it)."
@@ -932,7 +870,11 @@ export function RunComposer({
         : "Saved with the automation. Every {{name}} you add becomes a required context value the API caller sends on invoke.";
 
   const agentDisplayName = agentChoice === "new" ? newAgentName.trim() || "New agent" : selectedAgentName;
-  const finalAction = agentOnly ? "Create Agent" : mode === "once" ? "Start Run" : "Save Automation";
+  const finalAction = agentOnly ? "Create agent" : mode === "once" ? "Start run" : "Save automation";
+  // Quick launch reuses the same draft, server validation and submit path as
+  // the full editor. Never hide a change that will create a new revision.
+  const quick = !agentOnly && mode === "once" && agentChoice === "existing" &&
+    !revisionTouched && !advanced && !harnessesError && !pendingAgentSwitch;
 
   const kindLabel = kind === "api" ? "API call" : kind === "schedule" ? "Schedule" : "Pull request";
   const bindingLabel = (slot: string): string => {
@@ -941,16 +883,195 @@ export function RunComposer({
     return bindableConnections.find((candidate) => candidate.id === id)?.display_name ?? "selected connection";
   };
 
+  const openEditor = (schedule = false) => {
+    if (schedule) {
+      setMode("automation");
+      setKind("schedule");
+    }
+    setEditing(true);
+    setAdvanced(!schedule);
+  };
+
+  // A restored custom setup always opens in the full editor. Nothing about
+  // permissions, tools, or workspace should be hidden on a creation screen.
+  if (agentOnly && !advanced && workspace.mode === "scratch" && !pins.length &&
+      !requirements.length && agentNetwork.mode === "offline" && policyName === "default" && !description) {
+    const modelOptions = harnesses.flatMap(runtime => runtime.models.map(option => ({ runtime, option })));
+    const selected = modelOptions.findIndex(({ runtime, option }) =>
+      runtime.available && runtime.id === harness && option.id === model);
+    return (
+      <ModalShell title="New agent" sub="Instructions apply to every run. You’ll give the agent its first task after you save." onClose={() => { if (!busy) { clearAddress(); onClose(); } }} maxWidth="min(540px, 96vw)" composerSurface={surfaceId}>
+        <div className="simple-agent">
+          <label className="field">
+            <span className="lab">Name</span>
+            <span className="agent-name-input">
+              <AgentMark name={newAgentName.trim() || "agent"} size={26} />
+              <input className="inp" data-initial-focus placeholder="release-reviewer" value={newAgentName}
+                disabled={busy} onChange={e => setNewAgentName(e.target.value)} />
+            </span>
+          </label>
+          <label className="field">
+            <span className="lab">Instructions <span className="optional-label">Optional</span></span>
+            <textarea className="inp" rows={4} disabled={busy} value={systemPrompt}
+              placeholder="What should this agent do on every run?"
+              onChange={e => setSystemPrompt(e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="lab">Model</span>
+            <select className="inp" value={selected} disabled={busy || harnessesLoading}
+              onChange={e => {
+                const chosen = modelOptions[Number(e.target.value)];
+                setHarness(chosen.runtime.id);
+                setModel(chosen.option.id);
+              }}>
+              <option value={-1} disabled>{harnessesLoading ? "Loading models…" : "Select a model"}</option>
+              {modelOptions.map(({ runtime, option }, index) =>
+                <option value={index} key={runtime.id + option.id} disabled={!runtime.available}>
+                  {option.display_name} · {runtime.display_name}{runtime.available ? "" : " (unavailable)"}
+                </option>
+              )}
+            </select>
+          </label>
+          {harnessesError && <div role="alert" className="err">{harnessesError} <button className="btn sm" onClick={reloadHarnesses}>Retry</button></div>}
+          <p>Each run starts in a fresh sandbox with no network access or connected tools. The default policy applies.</p>
+          {err && <p role="alert" className="err">{err}</p>}
+          {newAgentName.trim() && blockingIssue && <p role="status">{blockingIssue}</p>}
+          {openExisting}
+          <div className="quick-footer">
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setAdvanced(true)}>Configure tools and access</button>
+            <button type="button" className="btn primary" onClick={submit} disabled={busy || !!blockingIssue || selected < 0}>
+              {busy ? "Creating…" : "Create agent"}
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+    );
+  }
+
+  const changeDraft = otherDraft && <button type="button" className="btn sm ghost" disabled={busy}
+    onClick={otherDraft.onClick}>{otherDraft.label}</button>;
+  const quickForm = <>
+    {changeDraft}
+    <TaskBox
+      agents={agents} agent={selectedAgentName} task={task} autonomous={autonomous}
+      autonomyForbidden={autonomyForbidden} busy={busy} blocker={blockingIssue} error={err}
+      recent={inline?.recent} firstRun={inline?.firstRun} created={created}
+      onTask={setTask} onAgent={requestExistingAgent}
+      onAutonomy={setAutonomous} onAdvanced={() => openEditor()} onSchedule={() => openEditor(true)} onSubmit={submit}
+      details={loadedAgent && loadedAgent === selectedAgentName && (
+        <div className="quick-spec">
+          <strong>{model} · {workspaceSummary(workspace)}</strong>
+          <span>{offlineOnly ? "Offline override" : declaredNetwork ? MODE_LABEL[declaredNetwork.mode] : "No network grant"}
+            {" · "}{governingPolicy?.name ?? "Agent policy"}</span>
+          <span>{autonomous ? "Policy handles approvals." : "You’ll be asked when policy requires approval."}</span>
+          {requirements.map(req => <span key={req.slot}>{req.slot} · {bindingLabel(req.slot)}</span>)}
+          {pins.length > 0 && <span>Tools · {pins.map(pin => pin.name).join(", ")}</span>}
+        </div>
+      )}
+      notice={<>
+        {rulesAreUnrestricted && <p className="task-message">This agent has unrestricted permissions.</p>}
+        {grantWarning && <div className="note" role="status">
+          This deployment can’t enforce the agent’s network grant.
+          <button className="btn sm" type="button" disabled={busy} onClick={() => setOfflineOnly(true)}>Use offline override</button>
+        </div>}
+        {offlineOnly && <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setOfflineOnly(false)}>Offline only · Restore agent network settings</button>}
+        {harnessesError && <div className="note" role="alert">{harnessesError} <button className="btn sm" type="button" onClick={reloadHarnesses}>Retry</button></div>}
+      </>}
+    />
+  </>;
+
+  const closeEditor = () => {
+    if (busy) return;
+    if (inline) {
+      setEditing(false);
+      setAdvanced(false);
+      setMode("once");
+    } else {
+      clearAddress();
+      onClose();
+    }
+  };
+  // The short form only represents default scheduling options. If a saved
+  // draft has delivery destinations or overrides, show the full controls.
+  const simpleSchedule = mode === "automation" && kind === "schedule" && agentChoice === "existing" &&
+    !agentOnly && !revisionTouched && !pendingAgentSwitch && !harnessesError &&
+    !allowTask && !allowWorkspace && !callbackUrl && !capabilityKeepList &&
+    concurrency === "allow" && missedPolicy === "skip";
+  if (simpleSchedule && !advanced) {
+    return (
+      <ModalShell title="Schedule a task" composerSurface={surfaceId}
+        sub={fromRun ? "Task copied from this run. Each scheduled run uses the agent’s latest version, default workspace and saved access." : undefined}
+        onClose={closeEditor} maxWidth="min(684px, 96vw)"
+        dirty={!!fromRun && !busy && (!!automationName.trim() || task !== fromRun.task || cron !== DEFAULT_CRON ||
+          timezone !== localTimezone() || selectedAgentName !== fromRun.agent || autonomous)}>
+        <div className="simple-agent schedule-form">
+          <label className="field">
+            <span className="lab">Schedule name</span>
+            <input className="inp" data-initial-focus placeholder="weekly-review" disabled={busy} value={automationName} onChange={e => setAutomationName(e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="lab">Task</span>
+            <textarea className="inp" placeholder="What should the agent do each time?" rows={3}
+              disabled={busy} value={task} onChange={e => setTask(e.target.value)} />
+          </label>
+          <div className="schedule-agent">
+            <label className="field"><span className="lab">Agent</span>
+              <select className="inp" value={selectedAgentName} disabled={busy || agentsLoading}
+                onChange={e => requestExistingAgent(e.target.value)}>
+                {agents.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+              </select>
+            </label>
+            <label className="field"><span className="lab">Approvals</span>
+              <select className="inp" value={autonomous ? "auto" : "wait"} disabled={busy}
+                onChange={e => setAutonomous(e.target.value === "auto")}>
+                <option value="wait">Supervised</option>
+                <option value="auto" disabled={autonomyForbidden}>Autonomous</option>
+              </select>
+            </label>
+          </div>
+          <ScheduleBuilder cron={cron} timezone={timezone} onCron={setCron} onTimezone={setTimezone} />
+          <p>{autonomous ? "The policy decides approvals automatically." : "Watch Approvals for requests that need you."}
+            {" "}Runs can overlap. Missed runs are skipped.</p>
+          {rulesAreUnrestricted && <p>This agent has unrestricted permissions.</p>}
+          {offlineOnly && <p>Offline overrides only apply to manual runs. This schedule uses the agent’s saved network settings.</p>}
+          {grantWarning && <p role="alert" className="err">This deployment can’t enforce the agent’s network grant.</p>}
+          {err && <p role="alert" className="err">{err}</p>}
+          {blockingIssue && <p role="status">{blockingIssue}</p>}
+          <div className="quick-footer">
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setAdvanced(true)}>API, events &amp; settings</button>
+            <button type="button" className="btn primary" disabled={busy || !!blockingIssue} onClick={submit}>
+              {busy ? "Saving…" : "Enable schedule"}
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+    );
+  }
+
+  // Never let a simple Run button silently save a revision or a trigger.
+  if (inline && !editing) {
+    if (mode !== "once" || revisionTouched || agentChoice === "new" || pendingAgentSwitch) {
+      return <div className="resume-task">
+        <strong>{mode === "automation" ? "Unfinished automation" : "Unsaved agent settings"}</strong>
+        {changeDraft}
+        <button className="btn sm" type="button" onClick={() => { clearDraft(); onClose(); }}>Discard draft</button>
+        <button className="btn primary sm" type="button" onClick={() => openEditor()}>Continue editing</button>
+      </div>;
+    }
+    return quickForm;
+  }
+
   return (
     <ModalShell
-      title={agentOnly ? "Create Agent" : "Configure Run"}
+      composerSurface={surfaceId}
+      title={agentOnly ? "Create agent" : mode === "automation" ? "New automation" : "New run"}
       sub={
         agentOnly
           ? "Give your agent a name, something to work on, and the apps it can use."
-          : "Everything this run freezes is on this page. The panel on the right updates as you go."
+          : quick ? undefined : "Review the settings before you save. Running tasks keep their current configuration."
       }
-      onClose={onClose}
-      maxWidth="min(1120px, 96vw)"
+      onClose={closeEditor}
+      maxWidth={quick ? "min(680px, 96vw)" : "min(1120px, 96vw)"}
       dirty={addingMcp && addingMcpDirty}
     >
       {addingMcp ? (
@@ -992,9 +1113,23 @@ export function RunComposer({
             }
           }}
         />
+      ) : quick ? (
+        <div className="quick-run">
+          {quickForm}
+          <div className="quick-links">
+            <button type="button" onClick={() => openEditor()}>Advanced settings</button>
+            <button type="button" onClick={requestNewAgent}>Create agent</button>
+          </div>
+        </div>
       ) : (
       <div className="rc-grid">
         <div className="rc-form" ref={formRef}>
+        {advanced && simpleSchedule && (
+          <button type="button" className="btn ghost" onClick={() => setAdvanced(false)}>Back to schedule</button>
+        )}
+        {advanced && mode === "once" && agentChoice === "existing" && !revisionTouched && (
+          <button type="button" className="btn ghost" onClick={() => setAdvanced(false)}>Back to quick launch</button>
+        )}
 
         {!agentOnly && (
           <ComposerSection
@@ -1186,7 +1321,7 @@ export function RunComposer({
             {pendingAgentSwitch && (
               <div className="context-switch-confirm" role="alert">
                 <span>
-                  <strong>Switch agent context?</strong>
+                  <strong>Switch to {pendingAgentSwitch.choice === "existing" ? pendingAgentSwitch.name : "a new agent"}?</strong>
                   <small>
                     Unsaved agent configuration will be replaced. The run task and trigger draft stay saved.
                   </small>
@@ -1226,7 +1361,7 @@ export function RunComposer({
                     </button>
                   ))}
                 </div>
-                <span className="field-hint">Changes below append a new revision; active runs keep their original frozen revision.</span>
+                <span className="field-hint">Editing this agent saves a new version for future runs. Active runs keep their current version.</span>
               </div>
             ) : (
               <div className="agent-creator-grid">
@@ -1246,61 +1381,73 @@ export function RunComposer({
               </div>
             )}
 
-            {harnessesLoading || revisionLoading ? (
-              <div className="catalog-state"><strong>Loading runtime catalog…</strong><span>Fetching supported harnesses and models from the control plane.</span></div>
-            ) : harnessesError ? (
-              <div className="catalog-state error-state">
-                <div><strong>Runtime catalog did not load.</strong><span>{harnessesError}</span></div>
-                <button className="btn" type="button" onClick={reloadHarnesses}>Retry</button>
-              </div>
-            ) : (
-              <>
-                <div className="agent-creator-section">
-                  <span className="lab">Runtime</span>
-                  <HarnessPicker
-                    harnesses={harnesses}
-                    value={harness}
-                    onChange={(nextHarness) => {
-                      setHarness(nextHarness);
-                      setModel(defaultModelFor(harnesses, nextHarness));
-                      touchRevision();
-                    }}
-                  />
-                </div>
-                <div className="agent-creator-section">
-                  <span className="lab">Model</span>
-                  <div className="opt-grid compact-options">
-                    {modelsFor(harnesses, harness).map((candidate) => (
-                      <button
-                        key={candidate.id}
-                        type="button"
-                        className={`opt ${model === candidate.id ? "on" : ""}`}
-                        onClick={() => {
-                          setModel(candidate.id);
+            <details
+              className="advanced-config"
+              open={agentChoice === "new" || revisionTouched || !!harnessesError ||
+                harnesses.some((item) => item.id === harness && !item.available)}
+            >
+              <summary>
+                {agentChoice === "new" ? "Runtime and instructions" : "Edit saved agent settings"}
+                {agentChoice === "existing" && !revisionLoading && model && ` · ${model}`}
+              </summary>
+              <div className="advanced-config-body">
+                {harnessesLoading || revisionLoading ? (
+                  <div className="catalog-state"><strong>Loading runtime catalog…</strong><span>Fetching supported harnesses and models from the control plane.</span></div>
+                ) : harnessesError ? (
+                  <div className="catalog-state error-state">
+                    <div><strong>Runtime catalog did not load.</strong><span>{harnessesError}</span></div>
+                    <button className="btn" type="button" onClick={reloadHarnesses}>Retry</button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="agent-creator-section">
+                      <span className="lab">Runtime</span>
+                      <HarnessPicker
+                        harnesses={harnesses}
+                        value={harness}
+                        onChange={(nextHarness) => {
+                          setHarness(nextHarness);
+                          setModel(defaultModelFor(harnesses, nextHarness));
                           touchRevision();
                         }}
-                      >
-                        <span className="t">{candidate.display_name}{model === candidate.id && <span className="selected-label">Selected</span>}</span>
-                        <span className="id">{candidate.id}</span>
-                        <span className="d">{candidate.hint}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-            <label className="field">
-              <span className="lab">System instructions <span className="optional-label">optional</span></span>
-              <textarea
-                className="inp mono agent-instructions"
-                value={systemPrompt}
-                onChange={(event) => {
-                  setSystemPrompt(event.target.value);
-                  touchRevision();
-                }}
-                placeholder="You are a careful reviewer. Prefer minimal changes and explain consequential decisions."
-              />
-            </label>
+                      />
+                    </div>
+                    <div className="agent-creator-section">
+                      <span className="lab">Model</span>
+                      <div className="opt-grid compact-options">
+                        {modelsFor(harnesses, harness).map((candidate) => (
+                          <button
+                            key={candidate.id}
+                            type="button"
+                            className={`opt ${model === candidate.id ? "on" : ""}`}
+                            onClick={() => {
+                              setModel(candidate.id);
+                              touchRevision();
+                            }}
+                          >
+                            <span className="t">{candidate.display_name}{model === candidate.id && <span className="selected-label">Selected</span>}</span>
+                            <span className="id">{candidate.id}</span>
+                            <span className="d">{candidate.hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+                <label className="field">
+                  <span className="lab">System instructions <span className="optional-label">optional</span></span>
+                  <textarea
+                    className="inp mono agent-instructions"
+                    value={systemPrompt}
+                    onChange={(event) => {
+                      setSystemPrompt(event.target.value);
+                      touchRevision();
+                    }}
+                    placeholder="You are a careful reviewer. Prefer minimal changes and explain consequential decisions."
+                  />
+                </label>
+              </div>
+            </details>
             {agentChoice === "new" && (
               <label className="field">
                 <span className="lab">Rules</span>
@@ -1333,11 +1480,11 @@ export function RunComposer({
 
         <ComposerSection
           index={agentOnly ? 2 : 3}
-          title="What it works on, and with what"
+          title="Workspace and tools"
           hint="Pick what the agent can see and which apps it may use. Adding a tool does not mean it runs freely — every action is still checked against your policy."
         >
           <>
-            {!agentOnly && mode === "once" && agentChoice === "existing" && !revisionTouched && !customizeSetup ? (
+            {!agentOnly && agentChoice === "existing" && !revisionTouched && !customizeSetup ? (
               // The common case — run an existing agent as it is. One glance,
               // zero decisions; everything stays one click away.
               <div className="rc-quick-setup">
@@ -1422,10 +1569,12 @@ export function RunComposer({
                 )}
                 <div className="opt-list">
                   {requirements.map((req) => {
+                    const pinned = req.organization_connection_id;
                     const matches = bindableConnections.filter(
                       (c) =>
                         c.status === "active" &&
                         isToolConnection(c) &&
+                        (!pinned || c.id === pinned) &&
                         connectionMatchesConnector(c, req.connector.url)
                     );
                     return (
@@ -1445,13 +1594,19 @@ export function RunComposer({
                         </div>
                         <select
                           className="inp"
-                          value={bindings[req.slot] ?? ""}
+                          disabled={!!pinned}
+                          value={pinned ?? bindings[req.slot] ?? ""}
                           onChange={(event) =>
                             setBindings((current) => ({ ...current, [req.slot]: event.target.value }))
                           }
                         >
-                          <option value="">Choose automatically</option>
+                          {pinned ? (
+                            <option value={pinned}>{matches[0]?.display_name ?? "Configured organization connection"}</option>
+                          ) : (
+                            <option value="">Choose automatically</option>
+                          )}
                           {matches.map((c) => {
+                            if (pinned) return null;
                             const badge = ownerBadge(c, me?.user_id);
                             const suffix = badge ? ` (${badge.label}${badge.yours ? " · yours" : ""})` : "";
                             return (
@@ -1464,8 +1619,7 @@ export function RunComposer({
                         </select>
                         {matches.length === 0 && (
                           <span className="faint" style={{ fontSize: 11 }}>
-                            No matching connection you can use — the server resolves it or reports
-                            an actionable error.
+                            {pinned ? "The configured connection is unavailable." : "No matching connection in your account list."}
                           </span>
                         )}
                       </div>
@@ -1541,11 +1695,11 @@ export function RunComposer({
                         {ruleBadge("autopilot")}
                         <div className="d">
                           {governedTarget !== null && !governedTarget.autonomy_summary?.permitted
-                            ? `The ${governedTarget.name} rules require a person to approve — autopilot is off the table.`
+                            ? `The ${governedTarget.name} policy requires human approval.`
                             : (
                               <>
                                 Runs start to finish in an isolated copy. Anything the rules flag
-                                is {fallbackWord}; you review the result.
+                                is {fallbackWord}. You review the result.
                                 {ruleNote("autopilot")}
                               </>
                             )}
@@ -1567,8 +1721,7 @@ export function RunComposer({
                         </span>
                         {ruleBadge("ask")}
                         <div className="d">
-                          Pauses for your OK whenever it wants to do something the rules flag
-                          {mode === "automation" ? " — approvals land in Activity" : ""}.
+                          Pauses when the policy requires a decision. Review requests in Approvals.
                           {ruleNote("ask")}
                         </div>
                         <div className="id">
@@ -1583,17 +1736,16 @@ export function RunComposer({
                         aria-pressed={activePreset === "free"}
                       >
                         <span className="t">
-                          Free rein
+                          Unrestricted
                           {activePreset === "free" && <span className="selected-label">Selected</span>}
                         </span>
                         {ruleBadge("free")}
                         <div className="d">
                           {freeBlocked
-                            ? "No fully-permissive rules exist yet — create them in Governance."
+                            ? "This workspace has no unrestricted policy."
                             : (
                               <>
-                                Never asks, nothing is declined by the rules. Budgets and the
-                                isolated sandbox are the only limits.
+                                Uses the unrestricted policy without asking for approval. Sandbox and budget limits still apply.
                                 {ruleNote("free")}
                               </>
                             )}
@@ -1663,8 +1815,7 @@ export function RunComposer({
                     {!autonomous && <span className="selected-label">Selected</span>}
                   </span>
                   <div className="d">
-                    When the rules say “ask first”, the run pauses until you approve or decline
-                    {mode === "automation" ? " from the Activity feed" : ""}.
+                    When a tool requires approval, decide in Approvals or on the run page.
                   </div>
                 </button>
                 <button
@@ -1698,7 +1849,7 @@ export function RunComposer({
               </details>
               {mode === "automation" && !autonomous && (
                 <span className="field-hint">
-                  Automations can fire while you&apos;re away — approvals wait in Activity and are
+                  Automations can fire while you&apos;re away — requests appear in Approvals and are
                   declined if the time limit passes.
                 </span>
               )}
@@ -1760,8 +1911,7 @@ export function RunComposer({
               </>
             ) : !declaredNetwork || declaredNetwork.mode === "offline" ? (
               <p className="helper">
-                This agent declares no network access, so the run is offline. Add a declaration on
-                the agent to change that.
+                The agent requests no sandbox network grant. Connected tools are governed separately.
               </p>
             ) : (
               <>
@@ -1867,7 +2017,7 @@ export function RunComposer({
                 label="Policy"
                 value={
                   activePreset === "free"
-                    ? "Free rein"
+                    ? "Unrestricted"
                     : activePreset === "autopilot"
                       ? "Autopilot, reviewed"
                       : activePreset === "ask"
@@ -1897,7 +2047,8 @@ export function RunComposer({
               </p>
             )}
 
-            {err && <div className="err rc-error">{err}</div>}
+            {grantWarning && <p className="rc-note">This deployment can’t enforce the agent’s network grant. Review network settings before starting a run.</p>}
+            {err && <div role="alert" className="err rc-error">{err}</div>}
 
             <button
               className="btn primary rc-submit"
@@ -1905,186 +2056,19 @@ export function RunComposer({
               onClick={submit}
               disabled={busy || !!blockingIssue}
             >
-              {busy ? "Saving…" : finalAction}
+              {busy ? "Saving…" : agentChoice === "existing" && revisionTouched
+                ? mode === "once" ? "Save new agent version and run" : "Save new agent version and automation"
+                : finalAction}
             </button>
-            {hasDraft && !busy && (
+            {draftKey && hasDraft && !busy && (
               <p className="rc-draft-note">Draft saved in this tab. Closing this panel will not lose it.</p>
             )}
             {blockingIssue && !busy && <p className="rc-blocker">{blockingIssue}</p>}
+            {openExisting}
           </div>
         </aside>
       </div>
       )}
-    </ModalShell>
-  );
-}
-
-/** One numbered block of the composer. Sections are always visible — the
- *  progressive part is the content inside them reacting to earlier choices. */
-function ComposerSection({
-  index,
-  title,
-  hint,
-  children,
-}: {
-  index: number;
-  title: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rc-section">
-      <header className="rc-section-head">
-        <span className="rc-section-index">{index}</span>
-        <div>
-          <h3>{title}</h3>
-          {hint && <p>{hint}</p>}
-        </div>
-      </header>
-      <div className="rc-section-body">{children}</div>
-    </section>
-  );
-}
-
-/** A single line of the live spec panel. `pending` renders it as not-yet-set so
- *  the panel reads as a checklist of what is still missing. */
-function SpecRow({
-  label,
-  value,
-  sub,
-  pending,
-  clamp,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  pending?: boolean;
-  clamp?: boolean;
-}) {
-  return (
-    <div className={`rc-row ${pending ? "pending" : ""}`}>
-      <span className="rc-row-label">{label}</span>
-      <span className={`rc-row-value ${clamp ? "rc-clamp" : ""}`}>{value}</span>
-      {sub && <span className="rc-row-sub">{sub}</span>}
-    </div>
-  );
-}
-
-/** Pre-save preview of the integration contract. Deliberately labeled a
- *  preview: the id and token exist only after save, so those two are
- *  placeholders — but the base URL is the server's real answer. */
-function ApiPreview({ task, allowTask }: { task: string; allowTask: boolean }) {
-  const [copied, setCopied] = useState(false);
-  const [baseUrl, setBaseUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    apiGetCached<{ base_url?: string }>("/triggers", { maxAgeMs: 60_000 })
-      .then((response) => {
-        if (!cancelled && response.base_url) setBaseUrl(response.base_url);
-      })
-      .catch(() => {
-        /* preview keeps the {base_url} placeholder */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const { caller } = classifyVariables("api", task || null);
-  const hasTemplate = task.trim().length > 0;
-  const curl = buildCurl({
-    invokeUrl: `${baseUrl ?? "{base_url}"}/v1/triggers/{id-assigned-on-save}/invoke`,
-    token: "<minted-on-save>",
-    caller,
-    hasTemplate: hasTemplate || !allowTask,
-  });
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(curl);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* clipboard unavailable — the text is selectable either way */
-    }
-  };
-  return (
-    <div className="rc-api-preview">
-      <div className="contract-head">
-        <span className="rc-row-label">API preview</span>
-        <button type="button" className="btn ghost sm" onClick={copy}>
-          {copied ? "Copied" : "Copy preview"}
-        </button>
-      </div>
-      <pre className="token rc-api-preview-curl">{curl}</pre>
-      <span className="field-hint">
-        The id and one-time token are minted when you save; the full contract then lives on
-        the automation&apos;s page.
-      </span>
-    </div>
-  );
-}
-
-/* ─── One-time secrets modal ───────────────────────────────────────────────
-   Shown once after minting or rotating an automation's credentials. The token
-   and signing secret are stored hashed/sealed and can never be re-displayed,
-   so this panel exists solely to hand them over. Everything else about the
-   automation (endpoint, request shape, variables, responses) lives on the
-   durable /automations/{id} page via <AutomationContract>. */
-
-export function ShowAutomationSecrets({
-  minted,
-  onClose,
-}: {
-  minted: MintedAutomation;
-  onClose: () => void;
-}) {
-  const sub = minted.subscription;
-
-  return (
-    <ModalShell
-      title={minted.rotated ? "Token rotated" : `“${sub.name}” is live`}
-      sub="The token and signing secret exist only in this response — they are stored hashed and sealed and can never be shown again. Everything else stays available on the automation's page."
-      onClose={onClose}
-      maxWidth="min(760px, 96vw)"
-      dirty
-      discardTitle="Close without copying the secrets?"
-      discardMessage="They cannot be shown again after this panel closes."
-    >
-      <div className="contract">
-        <section className="contract-section">
-          <h4>Secrets — copy these now</h4>
-          <CopyBlock
-            label="Trigger token"
-            value={minted.token}
-            hint="Scoped to this automation only: it can invoke this one subscription and poll the runs it created. It can never reach the rest of the API."
-          />
-          {minted.callback_secret && (
-            <CopyBlock
-              label="Callback signing secret"
-              value={minted.callback_secret}
-              hint="Verify every delivery before trusting it."
-            />
-          )}
-        </section>
-
-        <section className="contract-section">
-          <h4>Where everything else lives</h4>
-          <p className="contract-note">
-            The endpoint, request shape, variables, and response contract are always
-            available at{" "}
-            <Link className="link" href={`/automations/${sub.id}`} onClick={onClose}>
-              Automations → {sub.name} → API
-            </Link>
-            {" "}— only the secrets above are shown once. Lost token? Rotate it there.
-          </p>
-        </section>
-      </div>
-
-      <div className="modal-footer secret-footer">
-        <span className="helper">Store the token and secret in your secret manager.</span>
-        <button className="btn primary" type="button" onClick={onClose}>
-          I copied them
-        </button>
-      </div>
     </ModalShell>
   );
 }

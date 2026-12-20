@@ -78,7 +78,7 @@ const LEDGER: &[(&str, usize)] = &[
     ("crates/fluidbox-db/src/lib.rs", 10938),
     ("crates/fluidbox-provider-k8s/src/lib.rs", 1655),
     ("crates/fluidbox-server/src/admin_orgs.rs", 1664),
-    ("crates/fluidbox-server/src/api.rs", 2136),
+    ("crates/fluidbox-server/src/api.rs", 1990),
     ("crates/fluidbox-server/src/auth.rs", 1622),
     ("crates/fluidbox-server/src/bindings.rs", 2039),
     ("crates/fluidbox-server/src/broker.rs", 5317),

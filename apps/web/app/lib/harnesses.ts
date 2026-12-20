@@ -63,6 +63,22 @@ export function useHarnesses(): HarnessCatalog {
   return { harnesses, network, loading, error, reload };
 }
 
+/** Settings can display a valid empty catalog. An editor needs at least
+ * one selectable model and a retry path if configuration changes. */
+export function useModelCatalog(): HarnessCatalog {
+  const catalog = useHarnesses();
+  if (catalog.loading || catalog.error) return catalog;
+  return { ...catalog, error: modelCatalogIssue(catalog.harnesses) };
+}
+
+export function modelCatalogIssue(harnesses: HarnessInfo[]): string {
+  if (!harnesses.length) return "No runtimes configured. Ask an administrator to enable a runtime, then retry.";
+  if (!harnesses.some(h => h.available && h.models.length)) {
+    return "No available models. Ask an administrator to enable a model, then retry.";
+  }
+  return "";
+}
+
 /** The models offered for a harness id (empty if unknown/not loaded). */
 export function modelsFor(harnesses: HarnessInfo[], id: string): HarnessInfo["models"] {
   return harnesses.find((h) => h.id === id)?.models ?? [];

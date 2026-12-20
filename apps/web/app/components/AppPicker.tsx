@@ -52,13 +52,13 @@ export function AppPicker({
   const [addingSlug, setAddingSlug] = useState<string | null>(null);
   const [addErr, setAddErr] = useState("");
   const [snapCache, setSnapCache] = useState<Record<string, ConnectionToolSnapshot>>({});
-  const [loading, setLoading] = useState(true);
+  const [lastLoad, setLastLoad] = useState<{ refreshKey: number; retryKey: number } | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const loading = lastLoad?.refreshKey !== refreshKey || lastLoad?.retryKey !== retryKey;
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
     Promise.allSettled([
       apiGetCached<{ connectors: CatalogEntry[] }>("/catalog", {
         maxAgeMs: 5 * 60_000,
@@ -73,7 +73,7 @@ export function AppPicker({
       if (cat.status === "fulfilled") setCatalog(cat.value.connectors);
       if (cap.status === "fulfilled") setBundles(cap.value.bundles);
       setLoadError(cat.status === "rejected" && cap.status === "rejected");
-      setLoading(false);
+      setLastLoad({ refreshKey, retryKey });
     });
     return () => {
       active = false;

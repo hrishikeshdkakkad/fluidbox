@@ -147,3 +147,11 @@ export function clearComposerUrl(existing: URLSearchParams): string {
 export function composerHref(pathname: string, search: string): string {
   return search ? `${pathname}?${search}` : pathname;
 }
+// Starting from a saved agent is explicit about the agent, mode and approval
+// default, even when this tab also holds a draft from another launch.
+export function agentLaunchHref(agent: string, schedule = false): string {
+  return composerHref("/app", writeComposerUrl({
+    compose: "run", mode: schedule ? "automation" : "once", agentChoice: "existing",
+    agent, approvals: "wait", trigger: schedule ? "schedule" : undefined,
+  }, new URLSearchParams()));
+}

@@ -63,9 +63,11 @@ impl MissedRunPolicy {
 }
 
 /// A parsed cron expression bound to an explicit IANA timezone. The `cron`
-/// crate wants a seconds field, so a standard 5-field expression gets
+/// crate wants a seconds field, so a 5-field expression gets
 /// second 0 prepended; 6/7-field expressions pass through — the seconds
 /// field doubles as the e2e fire-fast seam (sub-minute cadence).
+/// Weekdays use SUN=1 through SAT=7, and both day fields must match.
+/// Preserve these rules for expressions already stored in the database.
 pub struct CronSchedule {
     schedule: cron::Schedule,
     tz: Tz,
@@ -85,11 +87,14 @@ impl CronSchedule {
             n => {
                 return Err(format!(
                     "cron expression has {n} fields; want 5 (min hour dom mon dow) or 6-7 (with seconds)"
-                ))
+                ));
             }
         };
-        let schedule = cron::Schedule::from_str(&normalized)
-            .map_err(|e| format!("invalid cron expression: {e}"))?;
+        let schedule = cron::Schedule::from_str(&normalized).map_err(|e| {
+            format!(
+                "invalid cron expression: {e}. Use named weekdays (SUN–SAT) when importing cron. FluidBox numbers weekdays 1 (SUN) through 7 (SAT)."
+            )
+        })?;
         Ok(Self { schedule, tz })
     }
 
@@ -109,6 +114,34 @@ mod tests {
 
     fn utc(s: &str) -> DateTime<Utc> {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn imported_cron_keeps_the_fluidbox_day_rules() {
+        let after = utc("2028-12-20T00:00:00Z");
+        for (day, expected) in [
+            ("1", "2028-12-24T09:00:00Z"),
+            ("SUN", "2028-12-24T09:00:00Z"),
+            ("MON", "2028-12-25T09:00:00Z"),
+            ("7", "2028-12-23T09:00:00Z"),
+            ("SAT", "2028-12-23T09:00:00Z"),
+        ] {
+            let schedule = CronSchedule::parse(&format!("0 9 * * {day}"), "UTC").unwrap();
+            assert_eq!(
+                schedule.next_fire_after(after),
+                Some(utc(expected)),
+                "{day}"
+            );
+        }
+        let Err(error) = CronSchedule::parse("0 9 * * 0", "UTC") else {
+            panic!("weekday 0 should fail validation");
+        };
+        assert!(error.contains("Use named weekdays"));
+        let both = CronSchedule::parse("0 9 15 * MON", "UTC").unwrap();
+        assert_eq!(
+            both.next_fire_after(after),
+            Some(utc("2029-01-15T09:00:00Z"))
+        );
     }
 
     #[test]

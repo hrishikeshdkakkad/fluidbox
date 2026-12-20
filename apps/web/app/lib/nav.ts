@@ -10,29 +10,24 @@
 // Pure functions over a path string. No React, no I/O, so it is testable in
 // this repo's node-only vitest setup (see nav.test.ts).
 
-export type SectionId =
-  | "overview"
-  | "activity"
-  | "resources"
-  | "governance"
-  | "recipes"
-  | "settings";
+// Group destinations by what the user is trying to do. The same names feed
+// navigation, breadcrumbs and the keyboard switcher.
+export const NAV = [
+  { id: "overview", label: "Overview", href: "/app", group: "Workspace" },
+  { id: "agents", label: "Agents", href: "/app/agents", group: "Workspace" },
+  { id: "activity", label: "Runs", href: "/app/activity", group: "Workspace" },
+  { id: "automations", label: "Automations", href: "/app/automations", group: "Workspace" },
+  { id: "approvals", label: "Approvals", href: "/app/approvals", group: "Workspace" },
+  { id: "resources", label: "Resources", href: "/app/resources", group: "Configuration" },
+  { id: "capabilities", label: "Tools & MCP", href: "/app/capabilities", group: "Configuration" },
+  { id: "integrations", label: "Integrations", href: "/app/integrations", group: "Configuration" },
+  { id: "recipes", label: "Recipes", href: "/app/recipes", group: "Configuration" },
+  { id: "governance", label: "Governance", href: "/app/governance", group: "Manage" },
+  { id: "settings", label: "Settings", href: "/app/settings", group: "Manage" },
+] as const;
 
-export interface NavItem {
-  readonly id: SectionId;
-  readonly label: string;
-  readonly href: string;
-}
-
-/** The masthead, in order. Six items, every one a real destination. */
-export const NAV: readonly NavItem[] = [
-  { id: "overview", label: "overview", href: "/app" },
-  { id: "activity", label: "activity", href: "/app/activity" },
-  { id: "resources", label: "resources", href: "/app/resources" },
-  { id: "governance", label: "governance", href: "/app/governance" },
-  { id: "recipes", label: "recipes", href: "/app/recipes" },
-  { id: "settings", label: "settings", href: "/app/settings" },
-];
+export type NavItem = (typeof NAV)[number];
+export type SectionId = NavItem["id"];
 
 export interface Crumb {
   readonly label: string;
@@ -54,37 +49,22 @@ interface RouteNode {
   readonly label?: string;
 }
 
-const ACTIVITY: Crumb = { label: "activity", href: "/app/activity" };
-const RESOURCES: Crumb = { label: "resources", href: "/app/resources" };
+const RUNS: Crumb = { label: "Runs", href: "/app/activity" };
+const RESOURCES: Crumb = { label: "Resources", href: "/app/resources" };
+const AGENTS: Crumb = { label: "Agents", href: "/app/agents" };
 
 const ROUTES: readonly RouteNode[] = [
-  // ── activity ───────────────────────────────────────────────────────────
-  { prefix: "/app/automations", section: "activity", trail: [ACTIVITY], label: "automations" },
-  { prefix: "/app/sessions", section: "activity", trail: [ACTIVITY] },
-  { prefix: "/app/activity", section: "activity", trail: [] },
-  // ── resources ──────────────────────────────────────────────────────────
-  {
-    prefix: "/app/agents/new",
-    section: "resources",
-    trail: [RESOURCES, { label: "agents", href: "/app/agents" }],
-    label: "new agent",
-  },
-  { prefix: "/app/agents", section: "resources", trail: [RESOURCES], label: "agents" },
-  { prefix: "/app/capabilities", section: "resources", trail: [RESOURCES], label: "mcp" },
-  { prefix: "/app/integrations", section: "resources", trail: [RESOURCES], label: "integrations" },
-  { prefix: "/app/resources", section: "resources", trail: [] },
-  // ── single-level sections ──────────────────────────────────────────────
-  {
-    prefix: "/app/governance",
-    section: "governance",
-    trail: [{ label: "governance", href: "/app/governance" }],
-  },
-  {
-    prefix: "/app/recipes",
-    section: "recipes",
-    trail: [{ label: "recipes", href: "/app/recipes" }],
-  },
-  { prefix: "/app/settings", section: "settings", trail: [] },
+  { prefix: "/app/sessions", section: "activity", trail: [RUNS] },
+  { prefix: "/app/agents/new", section: "agents", trail: [AGENTS], label: "New agent" },
+  ...NAV.filter(item => item.id !== "overview").map(({ href, label, id }) => ({
+    prefix: href,
+    label,
+    section: id,
+    trail: [
+      ...(["capabilities", "integrations"].includes(id) ? [RESOURCES] : []),
+      { href, label },
+    ],
+  })),
 ];
 
 function matches(pathname: string, prefix: string): boolean {
@@ -116,7 +96,7 @@ export function crumbsFor(pathname: string, { leaf }: { leaf?: string } = {}): C
   if (!node) return [];
 
   // A section index page is the top of its own trail.
-  if (pathname === node.prefix && node.trail.length === 0) return [];
+  if (pathname === node.prefix && node.trail.every((crumb) => crumb.href === pathname)) return [];
 
   const own =
     pathname === node.prefix

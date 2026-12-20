@@ -3,13 +3,13 @@
 import React, { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Connection, ownerBadge } from "../lib/api";
-import { parseInline } from "../lib/markdown";
+import { parseInline, type Inline } from "../lib/markdown";
 import { Breadcrumb } from "./Breadcrumb";
 
-export function Pill({ status }: { status: string }) {
+export function Pill({ status, hasDenials = false }: { status: string; hasDenials?: boolean }) {
   const label = status.replace(/_/g, " ");
   return (
-    <span className={`pill ${status}`}>
+    <span className={`pill ${status}${hasDenials ? " with-denials" : ""}`}>
       <span className="dot" />
       {label}
     </span>
@@ -61,9 +61,13 @@ export function short(id: string, n = 8): string {
  * the label with the path beside it rather than a link that goes nowhere.
  */
 export function InlineMarkdown({ text }: { text: string }) {
+  return <InlineNodes nodes={parseInline(text)} />;
+}
+
+export function InlineNodes({ nodes }: { nodes: Inline[] }) {
   return (
     <>
-      {parseInline(text).map((node, index) => {
+      {nodes.map((node, index) => {
         switch (node.kind) {
           case "strong":
             return <strong key={index}>{node.text}</strong>;
@@ -123,6 +127,7 @@ export function ModalShell({
   wide,
   maxWidth,
   dismissOnBackdrop = false,
+  composerSurface,
   dirty = false,
   discardTitle = "Discard unsaved changes?",
   discardMessage = "This form is intentionally not stored in the browser.",
@@ -139,6 +144,7 @@ export function ModalShell({
    * draft cannot throw work away. Read-only panels may opt back in.
    */
   dismissOnBackdrop?: boolean;
+  composerSurface?: string;
   /** Protect non-persisted forms (especially credential forms) from loss. */
   dirty?: boolean;
   /** Allows one-time-secret panels to explain their more specific loss mode. */
@@ -175,7 +181,7 @@ export function ModalShell({
     const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
     document.body.style.overflow = "hidden";
     if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`;
-    const focusable = modal?.querySelector<HTMLElement>(
+    const focusable = modal?.querySelector<HTMLElement>("[data-initial-focus]:enabled") ?? modal?.querySelector<HTMLElement>(
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
     );
     focusable?.focus();
@@ -232,6 +238,7 @@ export function ModalShell({
   return createPortal(
     <div
       className="overlay"
+      data-composer-surface={composerSurface}
       onMouseDown={(event) => {
         if (dismissOnBackdrop && event.target === event.currentTarget) requestClose();
       }}

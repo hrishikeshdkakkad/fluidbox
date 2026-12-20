@@ -56,6 +56,23 @@ export type RecipeWidget =
   | { kind: "connection_tools"; connection_param: string }
   | { kind: "events" };
 
+/** Tool choices belong to the connection that supplied the snapshot. */
+export function setRecipeParam(
+  specs: RecipeParamSpec[],
+  current: Record<string, unknown>,
+  name: string,
+  value: unknown,
+): Record<string, unknown> {
+  if (current[name] === value) return current;
+  const next = { ...current, [name]: value };
+  for (const { name: dependent, widget } of specs) {
+    if (widget.kind === "connection_tools" && widget.connection_param === name) {
+      delete next[dependent];
+    }
+  }
+  return next;
+}
+
 export interface RecipeParamSpec {
   name: string;
   title: string;

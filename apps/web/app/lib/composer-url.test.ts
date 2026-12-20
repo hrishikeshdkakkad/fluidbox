@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentLaunchHref,
   clearComposerUrl,
   composerHref,
   readComposerUrl,
@@ -113,5 +114,24 @@ describe("composerHref", () => {
   it("omits the ? when there is no query", () => {
     expect(composerHref("/app", "")).toBe("/app");
     expect(composerHref("/app", "compose=run")).toBe("/app?compose=run");
+  });
+});
+describe("saved-agent actions", () => {
+  it("keeps only a supervised agent selection, even for names with URL syntax", () => {
+    const agent = "mobile & ops?approvals=auto";
+    const url = new URL(agentLaunchHref(agent), "http://localhost");
+    expect(url.pathname).toBe("/app");
+    expect(readComposerUrl(url.searchParams)).toEqual({
+      compose: "run", agentChoice: "existing", agent, mode: "once", approvals: "wait",
+    });
+  });
+
+  it("opens a schedule for the requested agent without embedding the task", () => {
+    const url = new URL(agentLaunchHref("review", true), "http://localhost");
+    expect(readComposerUrl(url.searchParams)).toEqual({
+      compose: "run", agentChoice: "existing", agent: "review", mode: "automation",
+      approvals: "wait", trigger: "schedule",
+    });
+    expect(url.searchParams.has("task")).toBe(false);
   });
 });

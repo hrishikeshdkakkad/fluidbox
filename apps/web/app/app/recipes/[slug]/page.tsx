@@ -10,7 +10,6 @@
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Roboto } from "next/font/google";
 import "./gemini.css";
 import {
   apiGet,
@@ -24,14 +23,6 @@ import { LoadingRows, ModalShell, PageHead } from "../../../components/bits";
 import { Breadcrumb } from "../../../components/Breadcrumb";
 import { parseInline } from "../../../lib/markdown";
 
-// Loaded per-page on purpose: the Gemini skin is scoped to this route and the
-// face travels with it (next/font self-hosts, so no runtime fetch).
-const roboto = Roboto({
-  subsets: ["latin"],
-  weight: ["400", "500", "700"],
-  variable: "--font-gem",
-  display: "swap",
-});
 
 /** Inline-markdown for recipe summaries (bold/code/links) via the tested
  *  pure parser the docs already use — raw asterisks read as a bug here. */
@@ -67,6 +58,7 @@ import {
   initialParams,
   listFromText,
   paramsForSubmit,
+  setRecipeParam,
   takePrefill,
   triggerLabel,
   type DeployPlan,
@@ -86,6 +78,10 @@ export default function RecipeDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = use(params);
+  return <RecipeDetailContent key={slug} slug={slug} />;
+}
+
+function RecipeDetailContent({ slug }: { slug: string }) {
   const [detail, setDetail] = useState<RecipeDetail | null>(null);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [loadErr, setLoadErr] = useState("");
@@ -105,7 +101,8 @@ export default function RecipeDetailPage({
     if (c.status === "fulfilled") setConnections(c.value.connections ?? []);
   }, [slug]);
   useEffect(() => {
-    void load();
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
   }, [load]);
 
   // The head renders even when the load failed: the route already tells us
@@ -130,7 +127,7 @@ export default function RecipeDetailPage({
   const r = detail.recipe;
   const f = detail.facets;
   return (
-    <div className={`gem ${roboto.variable}`}>
+    <div className="gem">
       <Breadcrumb leaf={r.name} />
 
       <header className="gem-hero">
@@ -345,7 +342,7 @@ function DeployWizard({
 
   const setValue = (n: string, v: unknown) => {
     setDirty(true);
-    setValues((prev) => ({ ...prev, [n]: v }));
+    setValues((prev) => setRecipeParam(specs, prev, n, v));
   };
 
   const blocking = blockingIssue(name, specs, values);
@@ -601,6 +598,7 @@ function ParamField({
     case "connection_tools":
       return (
         <ConnectionToolsField
+          key={String(values[w.connection_param] ?? "")}
           spec={spec}
           label={label}
           hint={hint}
@@ -723,12 +721,12 @@ function ParamField({
           <input
             className="inp"
             value={typeof value === "string" ? value : ""}
-            placeholder="0 9 * * 1"
+            placeholder="0 9 * * MON"
             onChange={(e) => onChange(e.target.value)}
           />
           {hint ?? (
             <span className="field-hint">
-              Five-field cron: minute hour day-of-month month day-of-week.
+              Use weekday names such as MON when importing cron. If both day fields are restricted, both must match.
             </span>
           )}
         </label>
@@ -852,12 +850,12 @@ function ConnectionToolsField({
   const [snapshot, setSnapshot] = useState<ConnectionToolSnapshot | null>(null);
   const [snapErr, setSnapErr] = useState("");
   useEffect(() => {
-    setSnapshot(null);
-    setSnapErr("");
     if (!connectionId) return;
+    let current = true;
     fetchConnectionTools(connectionId)
-      .then((s) => setSnapshot(s))
-      .catch((e) => setSnapErr(errText(e)));
+      .then((s) => { if (current) setSnapshot(s); })
+      .catch((e) => { if (current) setSnapErr(errText(e)); });
+    return () => { current = false; };
   }, [connectionId]);
 
   if (!connectionId) {

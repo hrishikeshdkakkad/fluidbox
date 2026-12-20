@@ -1,7 +1,7 @@
 "use client";
 
 // Pagination for the activity board. Presentation-only: the page owns the
-// window it fetched (the control plane's list endpoint takes a plain limit),
+// history window returned by the control plane,
 // and this component only walks that window. The range readout is always
 // shown once rows exist; the page buttons and the density select appear only
 // when they can actually change what is on screen.

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Roboto, Roboto_Mono } from "next/font/google";
 import { AuthKitProvider } from "@workos-inc/authkit-nextjs/components";
 import "./material.css";
+import "./workspace.css";
 import { RouteFocus } from "../components/RouteFocus";
 import { Sidebar, type WorkosSessionBadge } from "../components/Sidebar";
 import { webMode } from "../lib/proxy-auth";

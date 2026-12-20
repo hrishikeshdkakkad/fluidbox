@@ -525,10 +525,8 @@ async fn resolve_params(
                         spec.name, conn.display_name
                     )));
                 }
-                // The SAME url precedence binding resolution matches on
-                // (endpoint_url — the concrete server — else base_url), so a
-                // requirement rendered from this object resolves back to this
-                // connection and no other.
+                // Match the URL precedence used by binding resolution:
+                // the concrete endpoint, then the base URL.
                 let base_url = conn
                     .metadata
                     .get("endpoint_url")
@@ -683,7 +681,7 @@ async fn prepare(
     let render_params = resolve_params(state, scope, &specs, &effective).await?;
 
     // 3) Render the definition.
-    let rendered = recipe::render_definition(
+    let mut rendered = recipe::render_definition(
         &def,
         &RenderCtx {
             params: &render_params,
@@ -691,6 +689,7 @@ async fn prepare(
         },
     )
     .map_err(ApiError::UnprocessableEntity)?;
+    crate::bindings::pin_legacy_recipe_connection(version, &effective, &mut rendered)?;
 
     // 4) Per-object checks, mirroring the manual creation handlers.
     let prepared = prepare_objects(state, principal, instance_name, &def, rendered).await?;
@@ -777,6 +776,7 @@ async fn prepare_objects(
                 a.slot
             ))
         })?;
+        crate::bindings::validate_recipe_connections(&state.pool, scope, &requirements).await?;
         let capability_pins = if a.capability_bundles.is_empty() {
             json!([])
         } else {
