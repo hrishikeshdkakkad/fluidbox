@@ -1,0 +1,16 @@
+# A single search task. No shell, file access, or connected tools.
+name: web-search
+defaults:
+  tool_action: deny
+egress:
+  mode: proxy-only
+budgets:
+  max_tool_calls: 1
+  max_wall_clock_secs: 900
+  max_cost_usd: 0.01
+autonomy:
+  permitted: true
+  on_approval_rule: deny
+tools:
+  - match: ["WebSearch"]
+    action: allow

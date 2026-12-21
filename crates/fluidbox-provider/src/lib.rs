@@ -147,9 +147,8 @@ impl DockerProvider {
         Self::connect_to(data_dir, endpoint::resolve_from_env())
     }
 
-    /// Connect to an already-resolved endpoint. `DOCKER_HOST` and the default
-    /// socket stay on bollard's local defaults, byte-for-byte the pre-existing
-    /// path; only an endpoint named by a docker CONTEXT takes the new one.
+    /// An explicit host is authoritative. A local-only connection would
+    /// silently ignore a TCP address and operate on a different daemon.
     fn connect_to(data_dir: PathBuf, endpoint: endpoint::Endpoint) -> anyhow::Result<Self> {
         let scope =
             parse_scope(std::env::var(SCOPE_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
@@ -161,8 +160,11 @@ impl DockerProvider {
                 "sandboxes are scoped: this control plane lists and reaps only its own"
             );
         }
-        let docker = match endpoint.context_host() {
-            Some(host) => match Docker::connect_with_host(host) {
+        let docker = match &endpoint.source {
+            endpoint::Source::EnvHost(host) => {
+                explicit_client(host, std::env::var_os("DOCKER_TLS_VERIFY").is_some())?
+            }
+            endpoint::Source::Context { host, .. } => match Docker::connect_with_host(host) {
                 Ok(docker) => docker,
                 Err(e) => {
                     // A context can name a transport this build cannot speak
@@ -178,7 +180,7 @@ impl DockerProvider {
                     Docker::connect_with_local_defaults()?
                 }
             },
-            None => Docker::connect_with_local_defaults()?,
+            _ => Docker::connect_with_local_defaults()?,
         };
         if let endpoint::Source::ContextUnreadable { name } = &endpoint.source {
             tracing::warn!(
@@ -214,8 +216,12 @@ impl DockerProvider {
         ProviderError::Other(explain_daemon_error(op, &e.to_string(), &self.endpoint))
     }
 
-    async fn ensure_network(&self, name: &str, internal: bool) -> Result<(), ProviderError> {
-        // Idempotent: ignore "already exists".
+    async fn ensure_network(
+        &self,
+        name: &str,
+        internal: bool,
+    ) -> Result<Option<String>, ProviderError> {
+        // Only a fresh creation gives us an ID we own and may roll back.
         let req = NetworkCreateRequest {
             name: name.to_string(),
             driver: Some("bridge".to_string()),
@@ -224,11 +230,66 @@ impl DockerProvider {
             ..Default::default()
         };
         match self.docker.create_network(req).await {
-            Ok(_) => Ok(()),
-            Err(e) if e.to_string().contains("already exists") => Ok(()),
+            Ok(network) => Ok(Some(network.id)),
+            Err(e) if e.to_string().contains("already exists") => Ok(None),
             Err(e) => Err(self.daemon_err("create_network", e)),
         }
     }
+
+    async fn rollback_provision(&self, container: Option<&str>, network: Option<&str>) {
+        // There is no persisted handle yet for the normal reaper. Preserve
+        // the original provisioning diagnostic even if cleanup also fails.
+        if let Some(id) = container {
+            let opts = RemoveContainerOptionsBuilder::new()
+                .force(true)
+                .v(true)
+                .build();
+            if let Err(error) =
+                rollback_delete(|| self.docker.remove_container(id, Some(opts.clone()))).await
+            {
+                tracing::warn!(sandbox = id, %error, "failed to roll back sandbox container");
+            }
+        }
+        if let Some(id) = network {
+            if let Err(error) = rollback_delete(|| self.docker.remove_network(id)).await {
+                tracing::warn!(network = id, %error, "failed to roll back sandbox network");
+            }
+        }
+    }
+}
+
+/// Rollback runs before any sandbox handle has been saved. Retry a daemon
+/// 5xx once by immutable ID. A missing resource already satisfies cleanup.
+async fn rollback_delete<F>(mut delete: impl FnMut() -> F) -> Result<(), bollard::errors::Error>
+where
+    F: std::future::Future<Output = Result<(), bollard::errors::Error>>,
+{
+    use bollard::errors::Error::DockerResponseServerError;
+    let mut retried = false;
+    loop {
+        match delete().await {
+            Err(DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(()),
+            Err(DockerResponseServerError {
+                status_code: 500..=599,
+                ..
+            }) if !retried => {
+                retried = true;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+// This build uses bollard's HTTP and pipe transports. Never downgrade a
+// request for verified TLS to plaintext when selecting an explicit TCP host.
+fn explicit_client(host: &str, verify_tls: bool) -> anyhow::Result<Docker> {
+    if verify_tls && (host.starts_with("tcp://") || host.starts_with("http://")) {
+        anyhow::bail!("DOCKER_TLS_VERIFY requires TLS support. Use a local Docker socket or a TLS-enabled build.");
+    }
+    Ok(Docker::connect_with_host(host)?)
 }
 
 fn map_err(e: impl std::fmt::Display) -> ProviderError {
@@ -297,7 +358,7 @@ impl ExecutionProvider for DockerProvider {
         let net_name = format!("fluidbox-net-{}", spec.session_id);
 
         let internal = matches!(spec.network, NetworkMode::Hardened);
-        self.ensure_network(&net_name, internal).await?;
+        let owned_network = self.ensure_network(&net_name, internal).await?;
 
         // Flat env, one container, one uid — unchanged by the Gap 10 audience
         // split. The runner env already carries the control/tool/llm tokens
@@ -357,19 +418,26 @@ impl ExecutionProvider for DockerProvider {
         };
 
         let opts = CreateContainerOptionsBuilder::new().name(&name).build();
-        let created = self
+        let created = match self.docker.create_container(Some(opts), body).await {
+            Ok(created) => created,
+            Err(error) => {
+                self.rollback_provision(None, owned_network.as_deref())
+                    .await;
+                return Err(map_err(error));
+            }
+        };
+        if let Err(error) = self
             .docker
-            .create_container(Some(opts), body)
-            .await
-            .map_err(map_err)?;
-
-        self.docker
             .start_container(
                 &created.id,
                 None::<bollard::query_parameters::StartContainerOptions>,
             )
             .await
-            .map_err(map_err)?;
+        {
+            self.rollback_provision(Some(&created.id), owned_network.as_deref())
+                .await;
+            return Err(map_err(error));
+        }
 
         // Gap 6 (Phase F) — DELIBERATELY NO `workload_addrs` HERE. Read this before
         // adding one: `create_container` does not return an address, so recording
@@ -423,6 +491,19 @@ impl ExecutionProvider for DockerProvider {
             }),
             Err(e) => Err(map_err(e)),
         }
+    }
+
+    async fn wait_for_exit(&self, handle: &SandboxHandle) -> bool {
+        use futures::StreamExt;
+        // Docker's default "not-running" also covers an exit between inspect
+        // and wait. Bollard represents a nonzero exit as a wait error.
+        matches!(
+            self.docker
+                .wait_container(&handle.external_id, None)
+                .next()
+                .await,
+            Some(Ok(_) | Err(bollard::errors::Error::DockerContainerWaitError { .. }))
+        )
     }
 
     async fn collect_artifacts(
@@ -507,11 +588,13 @@ impl ExecutionProvider for DockerProvider {
             let Some(sid) = owned_session(&c.labels.unwrap_or_default(), &self.scope) else {
                 continue;
             };
+            // A sandbox may have unrelated secondary attachments. Only its
+            // own named bridge is eligible for removal during orphan cleanup.
+            let expected = format!("fluidbox-net-{sid}");
             let net = c
                 .network_settings
                 .and_then(|ns| ns.networks)
-                .and_then(|m| m.into_keys().next())
-                .unwrap_or_default();
+                .and_then(|m| m.contains_key(&expected).then_some(expected));
             out.push((
                 sid,
                 SandboxHandle {
@@ -711,3 +794,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod provision_tests;

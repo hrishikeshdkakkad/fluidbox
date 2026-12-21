@@ -113,6 +113,10 @@ services:
       FLUIDBOX_DATA_DIR: ${FLUIDBOX_EVAL_DATA:-/tmp/fluidbox-eval-data}
       FLUIDBOX_SANDBOX_IMAGE: ${FLUIDBOX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-sandbox-runner:latest}
       FLUIDBOX_CODEX_SANDBOX_IMAGE: ${FLUIDBOX_CODEX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-codex-runner:latest}
+      PERPLEXITY_API_KEY: ${PERPLEXITY_API_KEY:-}
+      FLUIDBOX_FX_SANDBOX_IMAGE: ${FLUIDBOX_FX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-fx-runner:latest}
+      FLUIDBOX_PI_SANDBOX_IMAGE: ${FLUIDBOX_PI_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-pi-runner:latest}
+      FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE: ${FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-perplexity-runner:latest}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${FLUIDBOX_EVAL_DATA:-/tmp/fluidbox-eval-data}:${FLUIDBOX_EVAL_DATA:-/tmp/fluidbox-eval-data}
@@ -144,6 +148,18 @@ services:
     entrypoint: ["true"]
   codex-runner:
     image: ${FLUIDBOX_CODEX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-codex-runner:latest}
+    profiles: ["runners"]
+    entrypoint: ["true"]
+  fx-runner:
+    image: ${FLUIDBOX_FX_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-fx-runner:latest}
+    profiles: ["runners"]
+    entrypoint: ["true"]
+  pi-runner:
+    image: ${FLUIDBOX_PI_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-pi-runner:latest}
+    profiles: ["runners"]
+    entrypoint: ["true"]
+  perplexity-runner:
+    image: ${FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE:-ghcr.io/hrishikeshdkakkad/fluidbox-perplexity-runner:latest}
     profiles: ["runners"]
     entrypoint: ["true"]
 

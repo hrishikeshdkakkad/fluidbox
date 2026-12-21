@@ -49,7 +49,7 @@ pub(crate) fn periodic(period: Duration) -> tokio::time::Interval {
 /// Reap any sandboxes the provider manages that have no matching live session
 /// (or whose session is already terminal), and resume any finalization the
 /// control plane was driving when it went down. Runs once at boot.
-pub async fn boot_orphan_sweep(state: AppState) {
+async fn boot_orphan_sweep(state: AppState) {
     // Resume interrupted finalizations FIRST, so a crash mid-collect finishes
     // (and reaps its own sandbox) before the orphan sweep would kill it.
     recover_finalizations(&state, true).await;
@@ -152,7 +152,6 @@ pub fn spawn_all(state: AppState) {
     if state.provider.workspace_transport() == fluidbox_core::traits::WorkspaceTransport::Archive {
         tokio::spawn(archive_ttl_sweep(state.clone()));
     }
-    tokio::spawn(reconcile_managed(state.clone()));
     // Capacity admission (design 2026-08-23 §7). A no-op unless
     // FLUIDBOX_MAX_CONCURRENT_RUNS is set, so an unconfigured deployment gains
     // no worker and no polling.
@@ -161,7 +160,14 @@ pub fn spawn_all(state: AppState) {
     if matches!(state.cfg.llm_key_mode, crate::config::LlmKeyMode::Tenant) {
         tokio::spawn(llm_key_allowlist_reconcile(state.clone()));
     }
-    tokio::spawn(finalize_worker(state));
+    // A single interrupted run may spend 30 s waiting for its runner.
+    // Keep recovery ahead of the orphan scan and periodic reconciler, but
+    // never block the health endpoint or new HTTP requests on the backlog.
+    tokio::spawn(async move {
+        boot_orphan_sweep(state.clone()).await;
+        tokio::spawn(reconcile_managed(state.clone()));
+        finalize_worker(state).await;
+    });
 }
 
 /// What the periodic reconcile does with one managed sandbox (M5). Pure so
@@ -807,19 +813,8 @@ async fn budget_sweeper(state: AppState) {
 
 /// Expire pending approvals whose deadline passed, and wake their waiters.
 ///
-/// Phase E (#33; Gap 13): the sweep is now a cross-tenant READ followed by a
-/// per-row, tenant-SCOPED decision transaction. Three things fall out of that
-/// split, all of them the point:
-///   * the expiry decision emits its canonical `approval.decided` +
-///     `tool.decision` INSIDE the CAS that makes it, like every other decision
-///     site — waiters no longer emit, so this is the only place those rows can
-///     come from on the timeout path;
-///   * the CAS (`status = 'pending' and expires_at < now()`) is the single-winner
-///     test, so N replicas sweeping the same row still produce ONE decision and
-///     ONE pair of events;
-///   * the same transaction `pg_notify`s `fluidbox_approvals`, so a waiter on
-///     ANOTHER replica wakes on the expiry instead of only on its ≤2 s poll floor
-///     (the local `wake` below stays as the zero-latency path for this replica).
+/// Scan across tenants, then use the same scoped expiry transaction as the
+/// waiter. Only the winner records the decision and notifies other replicas.
 async fn approval_expiry(state: AppState) {
     let mut tick = periodic(Duration::from_secs(5));
     loop {
@@ -835,16 +830,7 @@ async fn approval_expiry(state: AppState) {
         };
         for a in due {
             let scope = TenantScope::assume(a.tenant_id);
-            let events = crate::internal::approval_decision_events(
-                &state,
-                a.session_id,
-                a.id,
-                &a.tool_call_id,
-                &a.tool,
-                "expired",
-                "timeout",
-            );
-            match fluidbox_db::expire_approval_tx(&state.pool, scope, a.id, events).await {
+            match fluidbox_db::expire_approval_tx(&state.pool, scope, a.id, &state.redactor).await {
                 // Lost the CAS (a human decided it, or another replica expired it
                 // first) — that winner ledgered and notified; nothing owed here.
                 Ok(None) => {}

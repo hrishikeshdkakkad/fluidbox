@@ -38,9 +38,12 @@ export default function LoginForm({
     // Same-origin proxy URL. The proxy (sso mode) forwards the control plane's
     // 302 + Set-Cookie back to the browser, which stores the login cookie and
     // follows the redirect to the identity provider.
-    window.location.assign(
-      `/api/fluidbox/auth/login/${encodeURIComponent(slug)}/start?redirect_to=${encodeURIComponent(redirectTo)}`
+    const start = new URL(
+      `/api/fluidbox/auth/login/${encodeURIComponent(slug)}/start`,
+      window.location.origin
     );
+    start.searchParams.set("redirect_to", redirectTo);
+    window.location.assign(start);
   };
 
   return (

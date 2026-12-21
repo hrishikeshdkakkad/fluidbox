@@ -625,12 +625,12 @@ async fn resolve_params(
             }
             ParamWidget::Model { harness: h } => {
                 let m = value.as_str().unwrap_or_default();
-                if !harness::model_belongs(h, m) {
-                    return Err(ApiError::UnprocessableEntity(format!(
-                        "param '{}': model '{m}' is not valid for harness '{h}'",
-                        spec.name
-                    )));
-                }
+                crate::model_catalog::for_runtime(state, h).await.resolve(
+                    h,
+                    Some(m),
+                    None,
+                    None,
+                )?;
             }
             ParamWidget::Url => {
                 let url = value.as_str().unwrap_or_default();
@@ -731,32 +731,19 @@ async fn prepare_objects(
 
     let mut agents = Vec::with_capacity(rendered.agents.len());
     for a in rendered.agents {
-        let (default_image, default_model) = match (
-            harness::default_runner_image(&a.harness, &state.cfg),
-            harness::default_model(&a.harness, &state.cfg),
-        ) {
-            (Some(i), Some(m)) => (i.to_string(), m.to_string()),
-            _ => {
-                return Err(ApiError::UnprocessableEntity(format!(
-                    "agents[{}]: unknown harness '{}' (known: {})",
-                    a.slot,
-                    a.harness,
-                    harness::KNOWN.join(", ")
-                )))
-            }
-        };
-        let model = match a.model {
-            Some(m) => {
-                if !harness::model_belongs(&a.harness, &m) {
-                    return Err(ApiError::UnprocessableEntity(format!(
-                        "agents[{}]: model '{m}' is not valid for harness '{}'",
-                        a.slot, a.harness
-                    )));
-                }
-                m
-            }
-            None => default_model,
-        };
+        let default_image = harness::default_runner_image(&a.harness, &state.cfg)
+            .ok_or_else(|| {
+                ApiError::UnprocessableEntity(format!(
+                    "agents[{}]: unknown harness '{}'",
+                    a.slot, a.harness
+                ))
+            })?
+            .to_owned();
+        let catalog = crate::model_catalog::for_runtime(state, &a.harness).await;
+        let model = catalog
+            .resolve(&a.harness, a.model.as_deref(), None, None)?
+            .0
+            .to_owned();
         let budgets: Budgets = match &a.budgets {
             Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
                 ApiError::UnprocessableEntity(format!("agents[{}].budgets: {e}", a.slot))

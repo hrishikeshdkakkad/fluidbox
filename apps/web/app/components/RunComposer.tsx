@@ -29,7 +29,8 @@ import {
 } from "../lib/network";
 import { NetworkRequestEditor } from "./NetworkRequestEditor";
 import { AddServerWizard } from "../app/capabilities/AddServerWizard";
-import { defaultModelFor, modelsFor, useModelCatalog } from "../lib/harnesses";
+import { EffortPicker, ModelPicker } from "./RuntimePicker";
+import { defaultModelFor, defaultPolicyFor, modelsFor, useModelCatalog } from "../lib/harnesses";
 import {
   clearComposerUrl,
   composerHref,
@@ -172,6 +173,7 @@ function ComposerForm({
   }, saved, ownsUrl ? readComposerUrl(new URLSearchParams(window.location.search)) : {}));
 
   const [editing, setEditing] = useState(false);
+  const [choosingDefault, setChoosingDefault] = useState(() => !saved && !(ownsUrl && /[?&](harness|model)=/.test(window.location.search)));
   const [advanced, setAdvanced] = useState(false);
   const [loadedAgent, setLoadedAgent] = useState("");
   const [baseRev, setBaseRev] = useState(initial.baseRev);
@@ -208,11 +210,23 @@ function ComposerForm({
   const [description, setDescription] = useState(initial.description);
   const [harness, setHarness] = useState(initial.harness);
   const [model, setModel] = useState(initial.model);
+  const [reasoningEffort, setReasoningEffort] = useState(initial.reasoningEffort ?? "");
+  const searchOnly = harnesses.find(h => h.id === harness)?.search_only === true;
   const [systemPrompt, setSystemPrompt] = useState(initial.systemPrompt);
   // Spec A (design §4.8): the policy select replaces the old hardcoded
   // "default", and the governing policy's autonomy_summary gates the autonomy
   // toggle instead of letting the server 400 at submit.
   const [policyName, setPolicyName] = useState(initial.policyName ?? "default");
+  const pickRuntime = (id: string) => { setHarness(id); setModel(defaultModelFor(harnesses, id)); };
+  // Adopt the deployment's default once, while the runtime fields are untouched.
+  const firstRuntime = choosingDefault ? harnesses.find(h => h.available) : undefined;
+  if (firstRuntime) {
+    setChoosingDefault(false);
+    if (agentChoice === "new" && !revisionTouched && !reasoningEffort && model === initial.model && harness === initial.harness) {
+      pickRuntime(firstRuntime.id);
+      if (policyName === "default") setPolicyName(defaultPolicyFor(harnesses, firstRuntime.id));
+    }
+  }
   const [agentPolicyId, setAgentPolicyId] = useState<string | null>(null);
   // Guardrail presets can switch an EXISTING agent's rules; the switch rides
   // the same appended revision as any other change (AddRevision.policy).
@@ -276,7 +290,7 @@ function ComposerForm({
       newAgentName,
       description,
       harness,
-      model,
+      model, reasoningEffort,
       systemPrompt,
       policyName,
       policyOverride,
@@ -306,7 +320,7 @@ function ComposerForm({
     }),
     [
       mode, task, autonomous, agentChoice, selectedAgentName, revisionTouched, baseRev, baseSystemPrompt, newAgentName,
-      description, harness, model, systemPrompt, policyName, policyOverride, workspace, pins, requirements, bindings, kind,
+      description, harness, model, reasoningEffort, systemPrompt, policyName, policyOverride, workspace, pins, requirements, bindings, kind,
       automationName, allowTask, allowWorkspace, callbackUrl, concurrency, cron, timezone,
       missedPolicy, connection, repositories, evOpened, evReopened, evSync, pubComment, pubCheck,
       capabilityKeepList, offlineOnly, agentNetwork,
@@ -431,6 +445,7 @@ function ComposerForm({
             setBaseSystemPrompt(latest.system_prompt ?? "");
             setHarness(latest.harness);
             setModel(latest.model);
+            setReasoningEffort(latest.reasoning_effort ?? "");
             setSystemPrompt(latest.system_prompt || "");
             setWorkspace(specToDraft(latest.default_workspace));
             setPins(latest.capability_bundles ?? []);
@@ -506,9 +521,10 @@ function ComposerForm({
     const defaultHarness = harnesses.find((candidate) => candidate.available)?.id || "claude-agent-sdk";
     setAgentChoice("new");
     setHarness(defaultHarness);
+    setReasoningEffort("");
     setModel(defaultModelFor(harnesses, defaultHarness) || "claude-haiku-4-5");
     setSystemPrompt("");
-    setPolicyName("default");
+    setPolicyName(defaultPolicyFor(harnesses, defaultHarness));
     setPolicyOverride(null);
     setWorkspace(emptyDraft("scratch"));
     setPins([]);
@@ -692,13 +708,17 @@ function ComposerForm({
     // empty, so without this the gate would read "Loading…" forever. Name the
     // problem; the person picks another runtime.
     const runtime = harnesses.find((h) => h.id === harness);
-    if (agentChoice === "new" && !runtime?.models.some(candidate => candidate.id === model)) {
+    const selected = runtime?.models.find(candidate => candidate.id === model);
+    if (selected && reasoningEffort && !selected.effort_levels?.includes(reasoningEffort)) return "Choose an available reasoning effort.";
+    if (!selected) {
       return "Choose an available model.";
     }
     if (runtime && !runtime.available) {
       return `The ${runtime.display_name} runtime is not available on this deployment.`;
     }
-    if (!model) return "Choose an available model.";
+    if (searchOnly && (pins.length || requirements.length || workspace.mode === "git" || workspace.mode === "local" || agentNetwork.mode !== "offline")) {
+      return "Web search needs a scratch workspace, offline sandbox and no attached tools.";
+    }
     if (workspace.mode === "local" && !workspace.path.trim()) return "Enter the local workspace path.";
     if (workspace.mode === "git" && !(workspace.repository || workspace.cloneUrl.trim())) {
       return "Choose a repository or provide its public clone URL.";
@@ -707,7 +727,7 @@ function ComposerForm({
   }, [
     agentOnly, mode, automationName, kind, cron, connection, eventConnectionsError, task, allowTask, agents, agentsLoading, revisionLoading,
     pendingAgentSwitch, agentChoice, selectedAgentName, loadedAgent, revisionTouched, baseRev, newAgentName, harnessesError, harnessesLoading, harnesses, harness,
-    model, workspace,
+    model, reasoningEffort, workspace, searchOnly, pins, requirements, agentNetwork.mode,
   ]);
 
   const submit = async () => {
@@ -725,7 +745,8 @@ function ComposerForm({
           description: description.trim() || null,
           harness,
           model,
-          system_prompt: systemPrompt.trim() || null,
+          reasoning_effort: reasoningEffort || undefined,
+          system_prompt: searchOnly ? null : systemPrompt.trim() || null,
           policy: policyName,
           default_workspace: draftToInput(workspace),
           capability_bundles: pins.map((pin) => `${pin.name}@${pin.version}`),
@@ -747,7 +768,7 @@ function ComposerForm({
         if (!selected || baseRev === undefined) throw new Error("Reload the saved agent version before editing.");
         const { revision } = await apiPost<{ revision: Revision }>(
           `/agents/${selected.id}/revisions`, agentRevisionInput({
-            baseRev, harness, model, systemPrompt, baseSystemPrompt, workspace, pins, requirements,
+            baseRev, harness, model, reasoningEffort, systemPrompt: searchOnly ? "" : systemPrompt, baseSystemPrompt, workspace, pins, requirements,
             policy: policyOverride ?? undefined,
           }),
         );
@@ -895,12 +916,9 @@ function ComposerForm({
   // A restored custom setup always opens in the full editor. Nothing about
   // permissions, tools, or workspace should be hidden on a creation screen.
   if (agentOnly && !advanced && workspace.mode === "scratch" && !pins.length &&
-      !requirements.length && agentNetwork.mode === "offline" && policyName === "default" && !description) {
-    const modelOptions = harnesses.flatMap(runtime => runtime.models.map(option => ({ runtime, option })));
-    const selected = modelOptions.findIndex(({ runtime, option }) =>
-      runtime.available && runtime.id === harness && option.id === model);
+      !requirements.length && agentNetwork.mode === "offline" && policyName === defaultPolicyFor(harnesses, harness) && !description) {
     return (
-      <ModalShell title="New agent" sub="Instructions apply to every run. You’ll give the agent its first task after you save." onClose={() => { if (!busy) { clearAddress(); onClose(); } }} maxWidth="min(540px, 96vw)" composerSurface={surfaceId}>
+      <ModalShell title="New agent" sub={searchOnly ? "Each task is sent to Perplexity as a web query." : "Instructions apply to every run. You’ll give the agent its first task after you save."} onClose={() => { if (!busy) { clearAddress(); onClose(); } }} maxWidth="min(540px, 96vw)" composerSurface={surfaceId}>
         <div className="simple-agent">
           <label className="field">
             <span className="lab">Name</span>
@@ -910,36 +928,28 @@ function ComposerForm({
                 disabled={busy} onChange={e => setNewAgentName(e.target.value)} />
             </span>
           </label>
-          <label className="field">
+          {!searchOnly && <label className="field">
             <span className="lab">Instructions <span className="optional-label">Optional</span></span>
             <textarea className="inp" rows={4} disabled={busy} value={systemPrompt}
               placeholder="What should this agent do on every run?"
               onChange={e => setSystemPrompt(e.target.value)} />
-          </label>
-          <label className="field">
-            <span className="lab">Model</span>
-            <select className="inp" value={selected} disabled={busy || harnessesLoading}
-              onChange={e => {
-                const chosen = modelOptions[Number(e.target.value)];
-                setHarness(chosen.runtime.id);
-                setModel(chosen.option.id);
-              }}>
-              <option value={-1} disabled>{harnessesLoading ? "Loading models…" : "Select a model"}</option>
-              {modelOptions.map(({ runtime, option }, index) =>
-                <option value={index} key={runtime.id + option.id} disabled={!runtime.available}>
-                  {option.display_name} · {runtime.display_name}{runtime.available ? "" : " (unavailable)"}
-                </option>
-              )}
-            </select>
-          </label>
+          </label>}
+          <ModelPicker harnesses={harnesses} harness={harness} model={model} busy={busy} harnessesLoading={harnessesLoading}
+            onChange={(id, next) => {
+              setHarness(id);
+              setPolicyName(defaultPolicyFor(harnesses, id));
+              setModel(next);
+              setReasoningEffort("");
+            }} />
+          <EffortPicker harnesses={harnesses} harness={harness} model={model} value={reasoningEffort} onChange={setReasoningEffort} disabled={busy} />
           {harnessesError && <div role="alert" className="err">{harnessesError} <button className="btn sm" onClick={reloadHarnesses}>Retry</button></div>}
-          <p>Each run starts in a fresh sandbox with no network access or connected tools. The default policy applies.</p>
+          <p>{searchOnly ? "The web-search policy permits one query. Results include up to five sources and snippets." : "Each run starts in a fresh sandbox with no network access or connected tools. The default policy applies."}</p>
           {err && <p role="alert" className="err">{err}</p>}
           {newAgentName.trim() && blockingIssue && <p role="status">{blockingIssue}</p>}
           {openExisting}
           <div className="quick-footer">
             <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setAdvanced(true)}>Configure tools and access</button>
-            <button type="button" className="btn primary" onClick={submit} disabled={busy || !!blockingIssue || selected < 0}>
+            <button type="button" className="btn primary" onClick={submit} disabled={busy || !!blockingIssue}>
               {busy ? "Creating…" : "Create agent"}
             </button>
           </div>
@@ -960,7 +970,7 @@ function ComposerForm({
       onAutonomy={setAutonomous} onAdvanced={() => openEditor()} onSchedule={() => openEditor(true)} onSubmit={submit}
       details={loadedAgent && loadedAgent === selectedAgentName && (
         <div className="quick-spec">
-          <strong>{model} · {workspaceSummary(workspace)}</strong>
+          <strong>{model}{reasoningEffort && ` · ${reasoningEffort}`} · {workspaceSummary(workspace)}</strong>
           <span>{offlineOnly ? "Offline override" : declaredNetwork ? MODE_LABEL[declaredNetwork.mode] : "No network grant"}
             {" · "}{governingPolicy?.name ?? "Agent policy"}</span>
           <span>{autonomous ? "Policy handles approvals." : "You’ll be asked when policy requires approval."}</span>
@@ -1406,8 +1416,11 @@ function ComposerForm({
                         harnesses={harnesses}
                         value={harness}
                         onChange={(nextHarness) => {
-                          setHarness(nextHarness);
-                          setModel(defaultModelFor(harnesses, nextHarness));
+                          pickRuntime(nextHarness);
+                          if (agentChoice === "new" && policyName === defaultPolicyFor(harnesses, harness)) {
+                            setPolicyName(defaultPolicyFor(harnesses, nextHarness));
+                          }
+                          setReasoningEffort("");
                           touchRevision();
                         }}
                       />
@@ -1421,6 +1434,7 @@ function ComposerForm({
                             type="button"
                             className={`opt ${model === candidate.id ? "on" : ""}`}
                             onClick={() => {
+                              if (model !== candidate.id) setReasoningEffort("");
                               setModel(candidate.id);
                               touchRevision();
                             }}
@@ -1432,9 +1446,11 @@ function ComposerForm({
                         ))}
                       </div>
                     </div>
+                    <EffortPicker harnesses={harnesses} harness={harness} model={model} value={reasoningEffort}
+                      onChange={level => { setReasoningEffort(level); touchRevision(); }} disabled={busy} />
                   </>
                 )}
-                <label className="field">
+                {searchOnly ? <p className="note">The task goes to Perplexity as a search query. This revision has no system instructions. Choose the web-search policy or another policy that permits WebSearch.</p> : <label className="field">
                   <span className="lab">System instructions <span className="optional-label">optional</span></span>
                   <textarea
                     className="inp mono agent-instructions"
@@ -1445,7 +1461,7 @@ function ComposerForm({
                     }}
                     placeholder="You are a careful reviewer. Prefer minimal changes and explain consequential decisions."
                   />
-                </label>
+                </label>}
               </div>
             </details>
             {agentChoice === "new" && (

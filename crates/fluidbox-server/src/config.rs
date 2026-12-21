@@ -273,23 +273,15 @@ pub struct Config {
     /// URL sandboxes use to reach this control plane (e.g. host.docker.internal).
     pub public_control_url: String,
     pub data_dir: PathBuf,
-    pub sandbox_image: String,
-    pub default_model: String,
-    /// Runner image for `codex` agents (the second harness).
-    pub codex_sandbox_image: String,
-    /// Default model for `codex` agents (the haiku-analog cost directive).
-    pub default_codex_model: String,
-    /// Facade upstream: LiteLLM (default) or api.anthropic.com (fallback).
+    pub runners: crate::harness::RunnerConfig,
+    /// Search is brokered by the control plane. Never sent to a runner.
+    pub perplexity_api_key: Option<String>,
+    /// LiteLLM or a direct provider origin. Direct keys stay on the server.
     pub llm_upstream_url: String,
-    /// Key the facade presents to LiteLLM. For the direct-Anthropic fallback
-    /// this is the real Anthropic key.
     pub llm_upstream_key: String,
-    /// Whether the upstream speaks native Anthropic (fallback) — governs how
-    /// the facade authenticates upstream.
     pub llm_upstream_is_anthropic: bool,
-    /// Per-request upstream-auth mode (Phase D, #32; plan D7). `Shared` (default)
-    /// presents `llm_upstream_key` on every call; `Tenant` selects a per-tenant
-    /// LiteLLM virtual key and confines the master key to provisioning.
+    pub secondary_provider_key: Option<String>,
+    /// Tenant mode confines the master key to provisioning.
     pub llm_key_mode: LlmKeyMode,
     /// LiteLLM ADMIN base URL for virtual-key provisioning (`/key/generate`,
     /// `/key/delete`). Defaults to `llm_upstream_url` — split it out only when the
@@ -558,10 +550,11 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let get = |k: &str| std::env::var(k);
         let upstream = get("LLM_UPSTREAM_URL").unwrap_or_else(|_| "http://127.0.0.1:4000".into());
-        let is_anthropic = upstream.contains("api.anthropic.com");
-        // In fallback mode the facade needs the real Anthropic key; otherwise
-        // it authenticates to LiteLLM with the master key.
-        let upstream_key = if is_anthropic {
+        let is_anthropic = upstream.trim_end_matches('/') == crate::model_catalog::ANTHROPIC;
+        let is_openai = upstream.trim_end_matches('/') == crate::model_catalog::OPENAI;
+        let upstream_key = if is_openai {
+            get("OPENAI_API_KEY").unwrap_or_default()
+        } else if is_anthropic {
             get("ANTHROPIC_API_KEY").unwrap_or_default()
         } else {
             get("LITELLM_MASTER_KEY").unwrap_or_default()
@@ -576,7 +569,13 @@ impl Config {
                 anyhow::anyhow!("FLUIDBOX_LLM_KEY_MODE='{raw}' is invalid (known: shared, tenant)")
             })?
         };
-        validate_llm_key_config(llm_key_mode, is_anthropic, upstream_key.is_empty())
+        if is_openai && llm_key_mode == LlmKeyMode::Tenant {
+            anyhow::bail!("tenant mode requires LiteLLM, cannot use direct OpenAI");
+        }
+        if is_openai && upstream_key.trim().is_empty() {
+            anyhow::bail!("direct OpenAI requires OPENAI_API_KEY");
+        }
+        validate_llm_key_config(llm_key_mode, is_anthropic, upstream_key.trim().is_empty())
             .map_err(|m| anyhow::anyhow!("{m}"))?;
         // Admin plane for virtual-key provisioning defaults to the data-plane URL.
         let llm_admin_url = get("FLUIDBOX_LLM_ADMIN_URL").unwrap_or_else(|_| upstream.clone());
@@ -623,14 +622,11 @@ impl Config {
             public_control_url: get("FLUIDBOX_PUBLIC_CONTROL_URL")
                 .unwrap_or_else(|_| "http://host.docker.internal:8787".into()),
             data_dir: absolute(&get("FLUIDBOX_DATA_DIR").unwrap_or_else(|_| "./data".into())),
-            sandbox_image: get("FLUIDBOX_SANDBOX_IMAGE")
-                .unwrap_or_else(|_| "fluidbox-sandbox-runner:dev".into()),
-            default_model: get("FLUIDBOX_DEFAULT_MODEL")
-                .unwrap_or_else(|_| "claude-haiku-4-5".into()),
-            codex_sandbox_image: get("FLUIDBOX_CODEX_SANDBOX_IMAGE")
-                .unwrap_or_else(|_| "fluidbox-codex-runner:dev".into()),
-            default_codex_model: get("FLUIDBOX_DEFAULT_CODEX_MODEL")
-                .unwrap_or_else(|_| "gpt-5.4-mini".into()),
+            runners: crate::harness::RunnerConfig::load(&get),
+            perplexity_api_key: get("PERPLEXITY_API_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            secondary_provider_key: crate::model_catalog::secondary_key(&upstream, llm_key_mode),
             llm_upstream_url: upstream,
             llm_upstream_key: upstream_key,
             llm_upstream_is_anthropic: is_anthropic,

@@ -2493,30 +2493,7 @@ if live_run hq-agent "sess-f4-$$" "f/ambiguous"; then
     && ok "POSITIVE CONTROL: that same window now holds $F4_CTL tools/call — the ZERO above was a real absence"
 fi
 
-say "(f) Cancel DURING an approval wait — approving afterwards dispatches NOTHING"
-# The other half of Gap 11: the approval said "allow" minutes ago, but the run is
-# gone. Two fences exist and either is a pass, and there are exactly THREE strings
-# in the shipped source between them (verified against internal.rs, #33):
-#   1. "session stopped accepting work during the approval wait" — the post-wait
-#      terminality recheck's LEDGER reason (EventBody::ToolDecision,
-#      source="session_terminal"). It is NOT the response body: that arm returns
-#      GateDecision::terminal_deny(), which /tools/call renders as (3).
-#   2. "session is not active" — TERMINAL_MESSAGE, the RESPONSE for both the
-#      handler-top terminal guard and fence 1 (deliberately indistinguishable to
-#      a runner).
-#   3. "session is terminal" — ClaimOutcome::SessionTerminal, the claim's
-#      in-transaction non-terminal condition.
-# The alternation below carries only the two RESPONSE shapes, (2) and (3). A
-# fourth string, "session terminal during approval wait", used to lead it and
-# exists NOWHERE in the source — a branch that can never match hides which shape
-# actually shipped, so it is gone.
-# TO WHOEVER UNIFIES THESE GUARDS: this is the assertion that tracks them. If
-# ClaimOutcome::SessionTerminal is folded onto TERMINAL_MESSAGE, string (3) goes
-# dead and must be DROPPED from the alternation for exactly the reason the fourth
-# one was — every alternative here has to be a real, greppable string, or the
-# check quietly stops naming which fence fired.
-# The ZERO-dispatch assertion is the load-bearing one and is asserted separately
-# so a message-shape change cannot mask it.
+say "(f) Cancel DURING an approval wait — late approval conflicts and the call stops"
 if live_run hq-appr-agent "sess-f5-$$" "f/cancel"; then
   F_CAN="$RUN"
   F_MARK=$(mark)
@@ -2537,16 +2514,19 @@ if live_run hq-appr-agent "sess-f5-$$" "f/cancel"; then
       sleep 1
     done
     admin_post "/v1/approvals/$AID/decision" '{"decision":"approved_once"}'
-    [ "$CODE" = 200 ] && ok "the pending approval was APPROVED after the cancel" \
-      || no "approve-after-cancel → $CODE: $BODY (the waiter now falls back to its 120s TTL)"
+    [ "$CODE" = 409 ] && ok "the approval rejects a decision after cancellation" \
+      || no "approve-after-cancel → $CODE: $BODY (expected 409)"
+    [ "$(db "select status from approvals where id='$AID'")" = cancelled ] \
+      && ok "the pending approval was closed by cancellation" \
+      || no "cancellation did not close approval $AID"
   fi
   wait "$P3"
   R=$(cat "$WORK/f5")
   F5_CALLS=$(rec "$F_MARK" count rpc=tools/call)
   [ "$F5_CALLS" = 0 ] \
-    && ok "ZERO tools/call reached the upstream for the approved-but-cancelled intent" \
+    && ok "ZERO tools/call reached the upstream for the cancelled intent" \
     || no "$F5_CALLS tools/call dispatched for a cancelled run (the Gap-11 bug)"
-  echo "$R" | grep -qE "session is terminal|session is not active" \
+  echo "$R" | grep -q "session is not active" \
     && ok "the response names the terminal session as the reason" \
     || no "cancel-during-approval response: $R"
   # The "no claim row" assertion needs a FLOOR, or a psql that answered nothing

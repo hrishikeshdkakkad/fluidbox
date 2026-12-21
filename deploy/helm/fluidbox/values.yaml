@@ -27,6 +27,9 @@ images:
   # "" → the official GHCR image at the chart appVersion.
   sandboxRunner: ""
   codexRunner: ""
+  fxRunner: ""
+  piRunner: ""
+  perplexityRunner: ""
   collector: ""
   # imagePullSecrets for private registries (mirroring to ECR/GCR/ACR), as
   # [{name: …}]. Applied to the Deployments AND — by name, via
@@ -42,6 +45,7 @@ secretKeys:
   databaseUrl: DATABASE_URL            # Neon DIRECT (non-pooler) connection string
   adminToken: FLUIDBOX_ADMIN_TOKEN
   credentialKey: FLUIDBOX_CREDENTIAL_KEY
+  perplexityApiKey: ""  # Optional key in existingSecret, e.g. PERPLEXITY_API_KEY
   litellmMasterKey: LITELLM_MASTER_KEY
   # Only read when server.archiveStore is "s3".
   archiveS3AccessKeyId: FLUIDBOX_ARCHIVE_S3_ACCESS_KEY_ID
@@ -627,9 +631,9 @@ gke:
     drainingTimeoutSec: 60
     healthCheck:
       # GCLB health-checks "/" by default. The control plane answers
-      # /v1/health; on "/" it would return 404 and the whole backend would be
+      # /v1/health/ready. On "/" it would return 404 and the whole backend would be
       # marked UNHEALTHY with a perfectly healthy application behind it.
-      requestPath: /v1/health
+      requestPath: /v1/health/ready
       port: 8787
       checkIntervalSec: 15
       timeoutSec: 5

@@ -36,6 +36,7 @@
 const PATTERNS = [
   [/fbx_(sess|trig|web|pat|dev)_[A-Za-z0-9_-]{8,}/g, "‹redacted›"],
   [/sk-ant-[A-Za-z0-9_-]{8,}/g, "‹redacted›"],
+  [/pplx-[A-Za-z0-9_-]{16,}/g, "‹redacted›"],
   [/sk-proj-[A-Za-z0-9_-]{16,}/g, "‹redacted›"],
   [/sk-[A-Za-z0-9]{20,}/g, "‹redacted›"],
   [/gh[pousr]_[A-Za-z0-9]{20,}/g, "‹redacted›"],

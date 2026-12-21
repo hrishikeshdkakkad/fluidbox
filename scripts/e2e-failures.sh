@@ -125,12 +125,22 @@ C3=$(wait_container "$S3")
 [ -n "$C3" ] && ok "live session sandbox up" || { no "no sandbox"; exit 1; }
 docker kill "$C3" >/dev/null 2>&1   # freeze it: container stays (Exited), no completion race
 BOGUS_SID=$(python3 -c 'import uuid; print(uuid.uuid4())')
-BOGUS=$(docker run -d --label fluidbox.managed=1 --label "fluidbox.session=$BOGUS_SID" \
+# Only sandboxes in the current database's scope are candidates for reaping.
+SCOPE=$(docker inspect --format '{{index .Config.Labels "fluidbox.managed"}}' "$C3")
+[ -n "$SCOPE" ] && [ "$SCOPE" != "<no value>" ] || { no "missing managed scope"; exit 1; }
+BOGUS=$(docker run -d --label "fluidbox.managed=$SCOPE" --label "fluidbox.session=$BOGUS_SID" \
   --entrypoint sleep "$FLUIDBOX_SANDBOX_IMAGE" 600)
 [ -n "$BOGUS" ] && ok "planted orphan container (unknown session)" || { no "could not start orphan container"; exit 1; }
 stop_server
-start_server || exit 1              # boot_orphan_sweep runs before the port opens
-if [ -z "$(docker ps -aq --no-trunc --filter "id=$BOGUS")" ]; then
+start_server || exit 1
+# HTTP readiness can precede the asynchronous boot sweep. Docker errors
+# must not count as proof that the orphan has disappeared.
+orphan_gone() {
+  local found
+  found=$(docker ps -aq --no-trunc --filter "id=$BOGUS") && [ -z "$found" ]
+}
+for _ in $(seq 1 30); do orphan_gone && break; sleep 1; done
+if orphan_gone; then
   ok "boot sweep reaped the unknown-session orphan"
 else
   no "orphan container survived the boot sweep"
@@ -145,7 +155,9 @@ case "$ST3" in
   running|initializing) ok "session still live after restart ($ST3)" ;;
   *) no "session status after restart: $ST3 (expected running/initializing)" ;;
 esac
-curl -s -X POST -H "$H" "$API/v1/sessions/$S3/cancel" >/dev/null
+curl -fsS -X POST -H "$H" "$API/v1/sessions/$S3/cancel" >/dev/null || { no "cancel failed"; exit 1; }
+# Allow the quiesce and exit deadlines before checking physical cleanup.
+wait_status "$S3" cancelled 90 || no "cancel did not converge: $(status_of "$S3")"
 for _ in $(seq 1 15); do [ "$(containers_for "$S3")" = "0" ] && break; sleep 1; done
 [ "$(containers_for "$S3")" = "0" ] \
   && ok "cancel reaped the sandbox" || no "sandbox not reaped after cancel"

@@ -3,29 +3,81 @@
 //! A harness IS a runner image implementing the HTTP runner contract
 //! (`/permission`, `/events`, `/heartbeat`, `/result` + the broker shim's
 //! `/tools/call`), the `FLUIDBOX_*` env contract, the canonical tool
-//! vocabulary, and the canonical event dot-names. Server-side harness
-//! knowledge is EXACTLY what lives here: validate an id, pick the default
-//! runner image and model, and add per-harness env extras. Deliberately a
-//! plain match, not a trait registry — the §17 #8 n<3 discipline; a third
-//! harness is one more arm in each function.
+//! vocabulary, and the canonical event dot-names. This registry supplies
+//! image and model defaults, availability and per-harness environment.
+//! The model facade and tool broker enforce the corresponding protocols.
 
 use crate::config::Config;
 
+#[derive(Debug, Clone)]
+pub struct RunnerConfig {
+    pub sandbox_image: String,
+    pub default_model: String,
+    /// Runner image for `codex` agents (the second harness).
+    pub codex_sandbox_image: String,
+    /// Default model for `codex` agents (the haiku-analog cost directive).
+    pub default_codex_model: String,
+    pub fx_sandbox_image: String,
+    pub default_fx_model: String,
+    pub pi_sandbox_image: String,
+    pub default_pi_model: String,
+    pub perplexity_sandbox_image: String,
+}
+
+impl RunnerConfig {
+    pub fn load(get: &impl Fn(&str) -> Result<String, std::env::VarError>) -> Self {
+        Self {
+            sandbox_image: get("FLUIDBOX_SANDBOX_IMAGE")
+                .unwrap_or_else(|_| "fluidbox-sandbox-runner:dev".into()),
+            default_model: get("FLUIDBOX_DEFAULT_MODEL")
+                .unwrap_or_else(|_| "claude-haiku-4-5".into()),
+            codex_sandbox_image: get("FLUIDBOX_CODEX_SANDBOX_IMAGE")
+                .unwrap_or_else(|_| "fluidbox-codex-runner:dev".into()),
+            default_codex_model: get("FLUIDBOX_DEFAULT_CODEX_MODEL")
+                .unwrap_or_else(|_| "gpt-5.4-mini".into()),
+            fx_sandbox_image: get("FLUIDBOX_FX_SANDBOX_IMAGE")
+                .unwrap_or_else(|_| "fluidbox-fx-runner:dev".into()),
+            default_fx_model: get("FLUIDBOX_DEFAULT_FX_MODEL")
+                .unwrap_or_else(|_| "gpt-5.4-mini".into()),
+            pi_sandbox_image: get("FLUIDBOX_PI_SANDBOX_IMAGE")
+                .unwrap_or_else(|_| "fluidbox-pi-runner:dev".into()),
+            default_pi_model: get("FLUIDBOX_DEFAULT_PI_MODEL")
+                .unwrap_or_else(|_| "gpt-5.4-mini".into()),
+            perplexity_sandbox_image: get("FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE")
+                .unwrap_or_else(|_| "fluidbox-perplexity-runner:dev".into()),
+        }
+    }
+}
+
 pub const CLAUDE_AGENT_SDK: &str = "claude-agent-sdk";
 pub const CODEX: &str = "codex";
+pub const FX: &str = "fx";
+pub const PI: &str = "pi";
+pub const PERPLEXITY: &str = "perplexity-search-sdk";
+pub const SEARCH_MODEL: &str = "perplexity-search";
 
 /// Every harness id the control plane accepts. Order is display order.
-pub const KNOWN: &[&str] = &[CLAUDE_AGENT_SDK, CODEX];
+pub const KNOWN: &[&str] = &[CLAUDE_AGENT_SDK, CODEX, FX, PI, PERPLEXITY];
 
 pub fn is_known(harness: &str) -> bool {
     KNOWN.contains(&harness)
 }
 
+/// fx and Pi register tools from the frozen schemas. The other runners list
+/// tools from the server process itself. The manifest is one environment
+/// variable, which Linux caps at 128 KiB, so send schemas only where needed.
+pub fn needs_sandbox_schemas(harness: &str) -> bool {
+    matches!(harness, FX | PI)
+}
+
 /// The runner image used when a revision doesn't pin one explicitly.
 pub fn default_runner_image<'a>(harness: &str, cfg: &'a Config) -> Option<&'a str> {
     match harness {
-        CLAUDE_AGENT_SDK => Some(&cfg.sandbox_image),
-        CODEX => Some(&cfg.codex_sandbox_image),
+        CLAUDE_AGENT_SDK => Some(&cfg.runners.sandbox_image),
+        CODEX => Some(&cfg.runners.codex_sandbox_image),
+        FX => Some(&cfg.runners.fx_sandbox_image),
+        PI => Some(&cfg.runners.pi_sandbox_image),
+        PERPLEXITY => Some(&cfg.runners.perplexity_sandbox_image),
         _ => None,
     }
 }
@@ -33,8 +85,11 @@ pub fn default_runner_image<'a>(harness: &str, cfg: &'a Config) -> Option<&'a st
 /// The model used when a revision doesn't pin one explicitly.
 pub fn default_model<'a>(harness: &str, cfg: &'a Config) -> Option<&'a str> {
     match harness {
-        CLAUDE_AGENT_SDK => Some(&cfg.default_model),
-        CODEX => Some(&cfg.default_codex_model),
+        CLAUDE_AGENT_SDK => Some(&cfg.runners.default_model),
+        CODEX => Some(&cfg.runners.default_codex_model),
+        FX => Some(&cfg.runners.default_fx_model),
+        PI => Some(&cfg.runners.default_pi_model),
+        PERPLEXITY => Some(SEARCH_MODEL),
         _ => None,
     }
 }
@@ -52,6 +107,9 @@ pub fn display_name(harness: &str) -> &'static str {
     match harness {
         CLAUDE_AGENT_SDK => "Claude Agent SDK",
         CODEX => "Codex",
+        FX => "fx",
+        PI => "Pi",
+        PERPLEXITY => "Perplexity Search SDK",
         _ => "",
     }
 }
@@ -61,21 +119,22 @@ pub fn hint(harness: &str) -> &'static str {
     match harness {
         CLAUDE_AGENT_SDK => "Claude Code in the sandbox — live timeline, gated tools, approvals.",
         CODEX => "OpenAI Codex on the same governed runner contract.",
+        PI => "Pi coding agent with approved file, shell and MCP tools.",
+        FX => "Coding agent with gated workspace tools and MCP through the LLM gateway.",
+        PERPLEXITY => "Search the web using the task as the query. Requires WebSearch permission.",
         _ => "",
     }
 }
 
-/// The models fluidbox supports for a harness — the SINGLE server-side source
-/// of truth the dashboard reads via `GET /v1/harnesses`, replacing the
-/// hardcoded, drift-prone frontend lists. Plain match, like the rest of the
-/// registry (a third harness is one more arm).
+/// Base model list for one API family. The discovery layer combines both
+/// families for fx and Pi, and adds models confirmed by the provider.
 pub fn models(harness: &str) -> &'static [HarnessModel] {
     match harness {
         CLAUDE_AGENT_SDK => &[
             HarnessModel {
                 id: "claude-haiku-4-5",
                 display_name: "Claude Haiku 4.5",
-                hint: "Fastest and cheapest — the default.",
+                hint: "Fast model for routine tasks.",
             },
             HarnessModel {
                 id: "claude-sonnet-5",
@@ -88,11 +147,17 @@ pub fn models(harness: &str) -> &'static [HarnessModel] {
                 hint: "Most capable for hard agentic coding.",
             },
         ],
-        CODEX => &[
+        PERPLEXITY => &[HarnessModel {
+            id: SEARCH_MODEL,
+            display_name: "Web search",
+            hint:
+                "Up to five ranked sources and snippets. No workspace access or generated answer.",
+        }],
+        CODEX | FX | PI => &[
             HarnessModel {
                 id: "gpt-5.4-mini",
                 display_name: "GPT-5.4 mini",
-                hint: "Fastest and cheapest — the default.",
+                hint: "Fast model for routine tasks.",
             },
             HarnessModel {
                 id: "gpt-5.4",
@@ -114,6 +179,7 @@ pub fn models(harness: &str) -> &'static [HarnessModel] {
 /// murky failure at the first model call.
 pub fn model_belongs(harness: &str, model: &str) -> bool {
     models(harness).iter().any(|m| m.id == model)
+        || (matches!(harness, FX | PI) && models(CLAUDE_AGENT_SDK).iter().any(|m| m.id == model))
 }
 
 /// Whether the deployment's LLM facade can actually serve a model. In `tenant`
@@ -125,28 +191,25 @@ pub fn model_belongs(harness: &str, model: &str) -> bool {
 /// `shared` mode has no allowlist, and an empty list in tenant mode means none
 /// was configured; both serve everything the harness knows.
 pub fn is_servable(cfg: &Config, model: &str) -> bool {
+    if model == SEARCH_MODEL && cfg.perplexity_api_key.is_none() {
+        return false;
+    }
     !matches!(cfg.llm_key_mode, crate::config::LlmKeyMode::Tenant)
         || cfg.llm_tenant_models.is_empty()
         || cfg.llm_tenant_models.iter().any(|m| m == model)
 }
 
-/// `models(harness)` narrowed to what this deployment serves.
+/// Filter one family by deployment and tenant permissions.
 pub fn servable_models(harness: &str, cfg: &Config) -> Vec<&'static HarnessModel> {
+    if harness != PERPLEXITY
+        && crate::model_catalog::route(cfg, harness == CLAUDE_AGENT_SDK).is_none()
+    {
+        return Vec::new();
+    }
     models(harness)
         .iter()
         .filter(|m| is_servable(cfg, m.id))
         .collect()
-}
-
-/// The default the deployment can honour: the configured default when it is
-/// servable, else the first servable model, else `None` — a harness the
-/// deployment cannot serve at all (codex on an Anthropic-only gateway).
-pub fn servable_default_model<'a>(harness: &str, cfg: &'a Config) -> Option<&'a str> {
-    let configured = default_model(harness, cfg)?;
-    if is_servable(cfg, configured) {
-        return Some(configured);
-    }
-    servable_models(harness, cfg).first().map(|m| m.id)
 }
 
 /// Per-harness env extras beyond the generic `FLUIDBOX_*` block.
@@ -205,16 +268,20 @@ pub fn runner_env(
             ("ANTHROPIC_API_KEY".into(), llm_token.to_string()),
             ("ANTHROPIC_MODEL".into(), model.to_string()),
         ],
-        CODEX => vec![("FLUIDBOX_LLM_TOKEN".into(), llm_token.to_string())],
+        // The Search SDK authenticates only to the tool broker.
+        PERPLEXITY => Vec::new(),
+        CODEX | FX | PI => vec![("FLUIDBOX_LLM_TOKEN".into(), llm_token.to_string())],
         _ => Vec::new(),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_cfg() -> Config {
+    use crate::model_catalog::configured_default as servable_default_model;
+
+    pub(crate) fn test_cfg() -> Config {
         Config {
             bind: String::new(),
             internal_bind: String::new(),
@@ -224,13 +291,12 @@ mod tests {
             admin_token: String::new(),
             public_control_url: String::new(),
             data_dir: std::path::PathBuf::new(),
-            sandbox_image: "fluidbox-sandbox-runner:dev".into(),
-            default_model: "claude-haiku-4-5".into(),
-            codex_sandbox_image: "fluidbox-codex-runner:dev".into(),
-            default_codex_model: "gpt-5.4-mini".into(),
+            runners: crate::harness::RunnerConfig::load(&|_| Err(std::env::VarError::NotPresent)),
+            perplexity_api_key: None,
             llm_upstream_url: String::new(),
             llm_upstream_key: String::new(),
             llm_upstream_is_anthropic: false,
+            secondary_provider_key: None,
             llm_key_mode: crate::config::LlmKeyMode::Shared,
             llm_admin_url: String::new(),
             llm_tenant_models: Vec::new(),
@@ -298,7 +364,85 @@ mod tests {
     }
 
     #[test]
+    fn pi_has_independent_defaults_and_respects_the_gateway() {
+        let mut cfg = test_cfg();
+        assert_eq!(
+            default_runner_image(PI, &cfg),
+            Some("fluidbox-pi-runner:dev")
+        );
+        assert_eq!(
+            servable_default_model(PI, &cfg).as_deref(),
+            Some("gpt-5.4-mini")
+        );
+        assert_eq!(runner_env(PI, "", "llm", ""), runner_env(FX, "", "llm", ""));
+        assert!(!model_belongs(PI, SEARCH_MODEL));
+        cfg.runners.default_pi_model = "gpt-5.4".into();
+        assert_eq!(servable_default_model(PI, &cfg).as_deref(), Some("gpt-5.4"));
+        assert_eq!(
+            servable_default_model(FX, &cfg).as_deref(),
+            Some("gpt-5.4-mini")
+        );
+        cfg.llm_upstream_is_anthropic = true;
+        assert_eq!(
+            servable_default_model(PI, &cfg).as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        cfg.llm_upstream_is_anthropic = false;
+        cfg.llm_key_mode = crate::config::LlmKeyMode::Tenant;
+        cfg.llm_tenant_models = vec!["claude-haiku-4-5".into()];
+        assert_eq!(
+            servable_default_model(PI, &cfg).as_deref(),
+            Some("claude-haiku-4-5")
+        );
+    }
+
+    #[test]
+    fn new_runtimes_respect_deployment_and_token_boundaries() {
+        let mut cfg = test_cfg();
+        assert_eq!(
+            default_runner_image(FX, &cfg),
+            Some("fluidbox-fx-runner:dev")
+        );
+        assert_eq!(
+            default_runner_image(PERPLEXITY, &cfg),
+            Some("fluidbox-perplexity-runner:dev")
+        );
+        assert_eq!(
+            servable_default_model(FX, &cfg).as_deref(),
+            Some("gpt-5.4-mini")
+        );
+        assert_eq!(
+            runner_env(FX, "", "llm", ""),
+            runner_env(CODEX, "", "llm", "")
+        );
+        assert!(runner_env(PERPLEXITY, "", "llm", "").is_empty());
+        assert_eq!(servable_default_model(PERPLEXITY, &cfg).as_deref(), None);
+        cfg.perplexity_api_key = Some("fake".into());
+        cfg.llm_upstream_is_anthropic = true;
+        assert_eq!(
+            servable_default_model(PERPLEXITY, &cfg).as_deref(),
+            Some(SEARCH_MODEL)
+        );
+        assert_eq!(
+            servable_default_model(FX, &cfg).as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        cfg.llm_upstream_is_anthropic = false;
+        cfg.llm_key_mode = crate::config::LlmKeyMode::Tenant;
+        cfg.llm_tenant_models = vec!["gpt-5.4".into()];
+        assert_eq!(servable_default_model(FX, &cfg).as_deref(), Some("gpt-5.4"));
+        assert!(servable_models(PERPLEXITY, &cfg).is_empty());
+        assert!(!model_belongs(FX, SEARCH_MODEL));
+        assert!(!model_belongs(PERPLEXITY, "gpt-5.4"));
+    }
+
+    #[test]
     fn known_ids() {
+        assert!(is_known(FX));
+        assert!([FX, PI].into_iter().all(needs_sandbox_schemas));
+        assert!(!needs_sandbox_schemas(CLAUDE_AGENT_SDK) && !needs_sandbox_schemas(CODEX));
+        assert!(is_known(PI));
+        assert!(is_known(PERPLEXITY));
         assert!(is_known("claude-agent-sdk"));
         assert!(is_known("codex"));
         assert!(!is_known("codex-cli"));
@@ -374,8 +518,8 @@ mod tests {
         // image and is asserted route-by-route by the CI `hardening` job; see
         // `runner_env`'s doc for that cell.
         let mut cfg = test_cfg();
-        cfg.sandbox_image = "ghcr.io/fluidbox/sandbox-runner:v9".into();
-        cfg.codex_sandbox_image = "ghcr.io/fluidbox/codex-runner:v9".into();
+        cfg.runners.sandbox_image = "ghcr.io/fluidbox/sandbox-runner:v9".into();
+        cfg.runners.codex_sandbox_image = "ghcr.io/fluidbox/codex-runner:v9".into();
         assert_eq!(
             default_runner_image(CLAUDE_AGENT_SDK, &cfg),
             Some("ghcr.io/fluidbox/sandbox-runner:v9")
@@ -392,8 +536,8 @@ mod tests {
         // The shipped defaults MUST be members of their model list — the
         // /harnesses endpoint reports them as `default_model` and inherited
         // models skip the belongs check on that assumption.
-        assert!(model_belongs(CLAUDE_AGENT_SDK, &cfg.default_model));
-        assert!(model_belongs(CODEX, &cfg.default_codex_model));
+        assert!(model_belongs(CLAUDE_AGENT_SDK, &cfg.runners.default_model));
+        assert!(model_belongs(CODEX, &cfg.runners.default_codex_model));
     }
 
     #[test]
@@ -422,14 +566,14 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["claude-sonnet-5"]);
         assert_eq!(
-            servable_default_model(CLAUDE_AGENT_SDK, &cfg),
+            servable_default_model(CLAUDE_AGENT_SDK, &cfg).as_deref(),
             Some("claude-sonnet-5")
         );
 
         // A harness none of whose models are allowlisted is unservable: no
         // models, no default — the dashboard hides it and agent writes 422.
         assert!(servable_models(CODEX, &cfg).is_empty());
-        assert_eq!(servable_default_model(CODEX, &cfg), None);
+        assert_eq!(servable_default_model(CODEX, &cfg).as_deref(), None);
         assert!(!is_servable(&cfg, "gpt-5.4-mini"));
     }
 
@@ -439,7 +583,10 @@ mod tests {
     fn without_an_allowlist_the_catalog_is_untouched() {
         let shared = test_cfg();
         assert_eq!(servable_models(CODEX, &shared).len(), models(CODEX).len());
-        assert_eq!(servable_default_model(CODEX, &shared), Some("gpt-5.4-mini"));
+        assert_eq!(
+            servable_default_model(CODEX, &shared).as_deref(),
+            Some("gpt-5.4-mini")
+        );
 
         let mut tenant_open = test_cfg();
         tenant_open.llm_key_mode = crate::config::LlmKeyMode::Tenant;

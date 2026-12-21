@@ -362,6 +362,8 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
               </div>
               <div className="chips" style={{ flexDirection: "column", alignItems: "flex-start" }}>
                 <Link className="link" href={"/app/agents/" + session.agent_id}>Open agent →</Link>
+                {session.run_spec?.model && <span className="chip">model <b>{session.run_spec.model}</b></span>}
+                {session.run_spec?.reasoning_effort && <span className="chip">reasoning effort <b>{session.run_spec.reasoning_effort}</b></span>}
                 <span className="chip">
                   autonomy <b>{session.autonomy}</b>
                 </span>

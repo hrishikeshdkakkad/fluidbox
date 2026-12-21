@@ -293,6 +293,8 @@ export interface Session {
   /** The frozen RunSpec (jsonb); only the slices the UI renders are typed. */
   run_spec?: {
     agent_name?: string;
+    model?: string;
+    reasoning_effort?: string;
     capabilities?: FrozenBundle[];
   } | null;
 }
@@ -327,6 +329,7 @@ export interface Revision {
   rev: number;
   harness: string;
   model: string;
+  reasoning_effort?: string | null;
   runner_image: string;
   system_prompt: string | null;
   policy_id: string;
@@ -717,6 +720,8 @@ export interface AddServerCompletion {
 
 /** One model offered for a harness (GET /harnesses). */
 export interface HarnessModel {
+  effort_levels?: string[];
+  default_effort?: string | null;
   id: string;
   display_name: string;
   hint: string;
@@ -725,6 +730,8 @@ export interface HarnessModel {
 /** GET /harnesses entry — the supported harness + model catalog (server is
  *  the single source of truth; the frontend no longer hardcodes models). */
 export interface HarnessInfo {
+  model_source?: "provider" | "configured" | "fallback" | "unavailable";
+  search_only?: boolean;
   id: string;
   display_name: string;
   hint: string;

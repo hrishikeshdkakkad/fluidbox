@@ -66,6 +66,15 @@ sandbox-build:
 codex-build:
     docker build -t ${FLUIDBOX_CODEX_SANDBOX_IMAGE:-fluidbox-codex-runner:dev} -f images/codex-runner/Dockerfile images
 
+fx-build:
+    docker build -t ${FLUIDBOX_FX_SANDBOX_IMAGE:-fluidbox-fx-runner:dev} -f images/fx-runner/Dockerfile images
+
+pi-build:
+    docker build -t ${FLUIDBOX_PI_SANDBOX_IMAGE:-fluidbox-pi-runner:dev} -f images/pi-runner/Dockerfile images
+
+perplexity-build:
+    docker build -t ${FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE:-fluidbox-perplexity-runner:dev} -f images/perplexity-runner/Dockerfile images
+
 # Build the deterministic replay runner image (used by `just demo`)
 replay-build:
     docker build -t ${FLUIDBOX_REPLAY_IMAGE:-fluidbox-replay-runner:dev} -f images/replay-runner/Dockerfile images

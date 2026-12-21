@@ -116,6 +116,10 @@ tags:
       A trigger subscription invokes an agent from outside the dashboard: an
       API call, a clock, or a connected-service event. A schedule is a trigger
       subscription with a clock attached, never a separate object.
+  - name: Recipes
+    description: Versioned templates and their deployed instances.
+  - name: Device protocol
+    description: Callbacks used by an enrolled device when device support is enabled.
   - name: Connections
     description: |
       Custodied credentials for external services. The credential is sealed at
@@ -177,6 +181,7 @@ x-tagGroups:
       - Agents
       - Policies
       - Triggers
+      - Recipes
       - Connections
       - Catalog
       - Capabilities
@@ -192,6 +197,9 @@ x-tagGroups:
   - name: Ingress
     tags:
       - Ingress
+  - name: Device protocol
+    tags:
+      - Device protocol
 
 paths:
   # ---------------------------------------------------------------- Service --
@@ -222,7 +230,8 @@ paths:
       summary: Readiness probe
       description: |
         Reports whether the control plane can serve real traffic, which
-        includes reaching the database. Use this one for load-balancer
+        requires the database. `provider_ok` reports the sandbox provider
+        but does not affect the status. Use this one for load-balancer
         readiness; use `/v1/health` for liveness.
       tags: [Service]
       security: []
@@ -237,6 +246,9 @@ paths:
                   status:
                     type: string
                     examples: [ready]
+                  db: { type: boolean }
+                  provider: { type: string }
+                  provider_ok: { type: boolean }
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -264,13 +276,35 @@ paths:
                       properties:
                         id:
                           type: string
-                          description: Harness identifier, e.g. `claude` or `codex`.
+                          description: Runtime identifier from the server registry.
+                          examples: [claude-agent-sdk, codex, fx, pi, perplexity-search-sdk]
+                        display_name:
+                          type: string
+                        hint:
+                          type: string
+                        available:
+                          type: boolean
+                        search_only:
+                          type: boolean
+                          description: The task is the sole search query. No model instructions or workspace tools.
+                        model_source:
+                          type: string
+                          enum: [provider, configured, fallback, unavailable]
                         models:
                           type: array
                           items:
-                            type: string
+                            type: object
+                            properties:
+                              id: { type: string }
+                              display_name: { type: string }
+                              hint: { type: string }
+                              effort_levels:
+                                type: array
+                                items: { type: string }
+                              default_effort:
+                                type: [string, 'null']
                         default_model:
-                          type: string
+                          type: [string, 'null']
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -311,44 +345,51 @@ paths:
       operationId: listRuns
       summary: List runs
       tags: [Runs]
-      description: |
-        With `compact=true`, returns summary rows for run history. An
-        unchanged page returns only `unchanged: true` and its `version`.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - name: compact
           in: query
-          description: Return summary rows without full run specs. Accepts a limit of up to 500.
-          schema: { type: boolean, default: false }
-        - name: offset
-          in: query
-          description: Number of rows to skip. Requires compact mode.
-          schema: { type: integer, minimum: 0, default: 0 }
+          description: Return the activity summary and pagination metadata. The limit is at most 500 in this mode.
+          schema: {type: boolean, default: false}
+        - $ref: '#/components/parameters/Offset'
         - name: q
           in: query
-          description: Case-insensitive search across run ID, task, agent, and trigger. Requires compact mode.
-          schema: { type: string }
+          description: With compact mode, a case-insensitive literal substring of the run ID, task, agent, trigger, actor, or invocation kind. Surrounding whitespace is ignored.
+          schema: {type: string}
         - name: known_version
           in: query
-          description: Version from an earlier request for this page. Requires compact mode.
-          schema: { type: string }
+          description: With compact mode, reuse a version from the same query and page to skip an unchanged payload.
+          schema: {type: string}
+      description: Omit offset, q, and known_version when compact mode is off.
       responses:
         '200':
           description: The most recent runs visible to the caller.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  sessions:
-                    type: array
-                    items:
-                      anyOf:
-                        - $ref: '#/components/schemas/Session'
-                        - $ref: '#/components/schemas/ActivitySession'
-                  version: { type: string }
-                  has_more: { type: boolean }
-                  unchanged: { type: boolean }
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [sessions]
+                    properties:
+                      sessions:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Session'
+                  - type: object
+                    required: [sessions, has_more, version]
+                    properties:
+                      sessions:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ActivitySession'
+                      has_more: {type: boolean}
+                      version: {type: string}
+                  - type: object
+                    required: [unchanged, version]
+                    properties:
+                      unchanged: {const: true}
+                      version: {type: string}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -357,8 +398,8 @@ paths:
       operationId: createRun
       summary: Start a run
       description: |
-        Freezes an immutable `RunSpec` and begins provisioning. The response
-        returns immediately with the new run in `created`; watch
+        Freezes an immutable `RunSpec` and returns the new run immediately.
+        Its status may be `queued` when it is waiting for capacity. Watch
         `/v1/sessions/{id}/events/stream` for progress.
 
         What gets frozen: the agent revision's model and system prompt, a full
@@ -402,7 +443,7 @@ paths:
                   capabilities: [github-readonly]
       responses:
         '200':
-          description: The run was created and is provisioning.
+          description: The run was accepted. Read session.status for its admission state.
           content:
             application/json:
               schema:
@@ -418,11 +459,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: |
-            The agent head no longer matches `expected_rev`.
+            The agent's current revision changed after the caller reviewed it.
+            Reload the agent and review the new revision before retrying.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RunCapacity'
 
   /v1/sessions/{id}:
     parameters:
@@ -776,7 +820,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Approval'
+                type: object
+                required: [approval]
+                properties:
+                  approval:
+                    $ref: '#/components/schemas/Approval'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -791,6 +839,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   # ----------------------------------------------------------------- Agents --
   /v1/agents:
@@ -798,15 +848,13 @@ paths:
       operationId: listAgents
       summary: List agents
       tags: [Agents]
+      description: Returns agents in name order with an ID tie-breaker.
       parameters:
         - name: limit
           in: query
           description: Maximum number of agents to return. Omit for the full list.
           schema: { type: integer, minimum: 0 }
-        - name: offset
-          in: query
-          description: Number of agents to skip.
-          schema: { type: integer, minimum: 0, default: 0 }
+        - $ref: '#/components/parameters/Offset'
       responses:
         '200':
           description: The agent list.
@@ -819,13 +867,16 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createAgent
       summary: Register an agent
       description: |
-        Creates the agent and its first revision. The model, system prompt,
+        Creates the agent and its first revision in one transaction. A name
+        already used in the tenant returns 409. The model, system prompt,
         policy, and budgets all live on the revision — to change any of them
         later, append a revision rather than mutating this one.
       tags: [Agents]
@@ -848,7 +899,7 @@ paths:
                 value:
                   name: fixer
                   description: Fixes failing tests on the default branch.
-                  harness: claude
+                  harness: claude-agent-sdk
                   model: claude-haiku-4-5
                   system_prompt: You fix failing tests. Change as little as possible.
                   policy: default
@@ -869,6 +920,7 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [agent, revision]
                 properties:
                   agent:
                     $ref: '#/components/schemas/Agent'
@@ -882,13 +934,15 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   /v1/agents/{id}:
     parameters:
       - name: id
         in: path
         required: true
-        description: The agent's id or its name.
+        description: The agent ID or its exact, percent-encoded name. A matching ID takes precedence within the tenant.
         schema:
           type: string
     get:
@@ -920,7 +974,7 @@ paths:
       - name: id
         in: path
         required: true
-        description: The agent's id or its name.
+        description: The agent ID or its exact, percent-encoded name. A matching ID takes precedence within the tenant.
         schema:
           type: string
       - $ref: '#/components/parameters/Csrf'
@@ -933,9 +987,12 @@ paths:
         every capability pin, and how a bundle upgrade lands — re-resolving
         `"name"` pins the newest version as of now).
 
+        Send `base_rev` from the loaded revision when editing. A changed head
+        returns 409. A request without `base_rev` compares against the head it
+        reads while preparing the revision.
+
         In-flight runs are unaffected: they are governed by the snapshot they
         froze at creation.
-        A stale `base_rev` returns a conflict.
       tags: [Agents]
       requestBody:
         required: true
@@ -972,6 +1029,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   # --------------------------------------------------------------- Policies --
   /v1/policies:
@@ -1060,9 +1119,14 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [deleted]
                 properties:
                   deleted:
-                    type: boolean
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id: {type: string, format: uuid}
+                      name: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1222,17 +1286,16 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [valid]
                 properties:
                   valid:
-                    type: boolean
-                  errors:
-                    type: array
-                    items:
-                      type: string
+                    const: true
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   /v1/policies/preview:
     post:
@@ -1269,20 +1332,25 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [content, autonomy_summary, defaults, budgets, approvals, egress, matrix]
                 properties:
+                  content: {type: object}
+                  autonomy_summary: {type: object}
+                  defaults: {type: object}
+                  budgets:
+                    $ref: '#/components/schemas/Budgets'
+                  approvals: {type: object}
+                  egress: {type: object}
                   matrix:
                     type: array
                     items:
-                      type: object
-                      properties:
-                        tool:
-                          type: string
-                        verdict:
-                          $ref: '#/components/schemas/Verdict'
+                      $ref: '#/components/schemas/PolicyMatrixRow'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
 
   /v1/policies/clone:
     post:
@@ -1329,14 +1397,548 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  # ------------------------------------------------------ Recipes & devices --
+  /v1/recipes:
+    get:
+      operationId: listRecipes
+      summary: List visible recipes
+      tags: [Recipes]
+      responses:
+        '200':
+          description: "The curated recipes and custom recipes visible in the tenant."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["recipes"]
+                properties:
+                  recipes:
+                    type: "array"
+                    items: {"$ref":"#/components/schemas/RecipeCatalogEntry"}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createRecipe
+      summary: Create a custom recipe
+      tags: [Recipes]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              required: ["slug","name"]
+              properties:
+                slug:
+                  type: "string"
+                name:
+                  type: "string"
+                tagline:
+                  type: "string"
+                description:
+                  type: "string"
+                category:
+                  type: "string"
+                tags:
+                  type: "array"
+                  items: {"type":"string"}
+                icon:
+                  type: "string"
+      responses:
+        '200':
+          description: "The recipe and its initial version."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["recipe","version"]
+                properties:
+                  recipe:
+                    $ref: "#/components/schemas/Recipe"
+                  version:
+                    $ref: "#/components/schemas/RecipeVersion"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/recipes/{slug}:
+    parameters:
+      - $ref: '#/components/parameters/RecipeSlug'
+    get:
+      operationId: getRecipe
+      summary: Get a recipe and its latest version
+      tags: [Recipes]
+      responses:
+        '200':
+          description: "The recipe definition, parameter list and version history."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["recipe","version","params","facets","manifest","policy_summary","summary_md","versions"]
+                properties:
+                  recipe:
+                    $ref: "#/components/schemas/Recipe"
+                  version:
+                    $ref: "#/components/schemas/RecipeVersion"
+                  params:
+                    type: "array"
+                    items: {"type":"object"}
+                  facets:
+                    type: "object"
+                  manifest:
+                    type: "object"
+                  policy_summary:
+                    type: "object"
+                  summary_md:
+                    type: ["string","null"]
+                  versions:
+                    type: "array"
+                    items: {"type":"object"}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recipes/{slug}/versions:
+    parameters:
+      - $ref: '#/components/parameters/RecipeSlug'
+    post:
+      operationId: appendRecipeVersion
+      summary: Append a custom recipe version
+      tags: [Recipes]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              required: ["definition","params_schema"]
+              properties:
+                definition:
+                  type: "object"
+                params_schema:
+                  type: "object"
+                changelog:
+                  type: "string"
+      responses:
+        '200':
+          description: "The new immutable recipe version."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["version"]
+                properties:
+                  version:
+                    $ref: "#/components/schemas/RecipeVersion"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/recipes/{slug}/deploy:
+    parameters:
+      - $ref: '#/components/parameters/RecipeSlug'
+    post:
+      operationId: deployRecipe
+      summary: Deploy the latest recipe version
+      tags: [Recipes]
+      description: "A dry run returns the rendered plan without creating an instance. A deployment may attempt a first run and reports its result separately."
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              required: ["name"]
+              properties:
+                name:
+                  type: "string"
+                params:
+                  type: "object"
+                dry_run:
+                  type: "boolean"
+                  default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/RecipePlan'
+        '201':
+          description: "The deployment, created objects, and any secrets issued once."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["instance","objects","plan","secrets","contracts","first_run"]
+                properties:
+                  instance:
+                    $ref: "#/components/schemas/RecipeInstance"
+                  objects:
+                    type: "array"
+                    items: {"type":"object"}
+                  plan:
+                    type: "object"
+                  secrets:
+                    type: "object"
+                    required: ["note","trigger_tokens","callback_secrets"]
+                    properties:
+                      note:
+                        type: "string"
+                      trigger_tokens:
+                        type: "object"
+                        additionalProperties: {"type":"string"}
+                      callback_secrets:
+                        type: "object"
+                        additionalProperties: {"type":"string"}
+                  contracts:
+                    type: "array"
+                    items: {"type":"object"}
+                  first_run:
+                    type: ["object","null"]
+                    properties:
+                      session_id:
+                        type: "string"
+                        format: "uuid"
+                      error:
+                        type: "string"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/recipes/instances:
+    get:
+      operationId: listRecipeInstances
+      summary: List recipe deployments
+      tags: [Recipes]
+      responses:
+        '200':
+          description: "Tenant deployments and their upgrade availability."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["instances"]
+                properties:
+                  instances:
+                    type: "array"
+                    items: {"type":"object","required":["instance","latest_version","update_available"],"properties":{"instance":{"$ref":"#/components/schemas/RecipeInstance"},"latest_version":{"type":"integer"},"update_available":{"type":"boolean"}}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/recipes/instances/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RecipeInstanceId'
+    get:
+      operationId: getRecipeInstance
+      summary: Get a recipe deployment
+      tags: [Recipes]
+      responses:
+        '200':
+          description: "The deployment, its objects, and recent runs."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["instance","objects","sessions","latest_version","update_available","contracts"]
+                properties:
+                  instance:
+                    $ref: "#/components/schemas/RecipeInstance"
+                  objects:
+                    type: "array"
+                    items: {"type":"object"}
+                  sessions:
+                    type: "array"
+                    items: {"$ref":"#/components/schemas/Session"}
+                  latest_version:
+                    type: "integer"
+                  update_available:
+                    type: "boolean"
+                  contracts:
+                    type: "array"
+                    items: {"type":"object"}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteRecipeInstance
+      summary: Delete a recipe deployment
+      tags: [Recipes]
+      description: "Disables subscriptions and records the deletion. Agents, policies, and run history are retained."
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          description: "The deleted deployment and a note about retained objects."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["instance","note"]
+                properties:
+                  instance:
+                    $ref: "#/components/schemas/RecipeInstance"
+                  note:
+                    type: "string"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recipes/instances/{id}/pause:
+    parameters:
+      - $ref: '#/components/parameters/RecipeInstanceId'
+    post:
+      operationId: pauseRecipeInstance
+      summary: Pause a recipe deployment
+      tags: [Recipes]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          $ref: '#/components/responses/RecipeInstance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recipes/instances/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/RecipeInstanceId'
+    post:
+      operationId: resumeRecipeInstance
+      summary: Resume a recipe deployment
+      tags: [Recipes]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          $ref: '#/components/responses/RecipeInstance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recipes/instances/{id}/run:
+    parameters:
+      - $ref: '#/components/parameters/RecipeInstanceId'
+    post:
+      operationId: runRecipeInstance
+      summary: Start a run using a deployment's saved parameters
+      tags: [Recipes]
+      description: "The deployment must be active and define an on-demand run."
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '201':
+          description: "The accepted run."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["session_id"]
+                properties:
+                  session_id:
+                    type: "string"
+                    format: "uuid"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RunCapacity'
+
+  /v1/recipes/instances/{id}/upgrade:
+    parameters:
+      - $ref: '#/components/parameters/RecipeInstanceId'
+    post:
+      operationId: upgradeRecipeInstance
+      summary: Upgrade a deployment to the latest recipe version
+      tags: [Recipes]
+      description: "Overrides merge with saved parameters. A dry run returns only the plan. A structural change requires a new deployment."
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              properties:
+                params:
+                  type: "object"
+                dry_run:
+                  type: "boolean"
+                  default: false
+      responses:
+        '200':
+          description: "The upgrade plan and, for an applied upgrade, the updated deployment."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["plan"]
+                properties:
+                  plan:
+                    type: "object"
+                  instance:
+                    $ref: "#/components/schemas/RecipeInstance"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/devices/{id}/poll:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      operationId: pollDeviceOperation
+      summary: Poll for a device operation
+      tags: [Device protocol]
+      description: "Long-poll callback for the enrolled device protocol. Requires device support on the control plane."
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              required: ["protocol","client_version","platform","capabilities"]
+              properties:
+                protocol:
+                  const: 1
+                client_version:
+                  type: "string"
+                platform:
+                  type: "string"
+                capabilities:
+                  type: "array"
+                  items: {"type":"string"}
+      responses:
+        '200':
+          description: "A pending operation leased to this device."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["operation"]
+                properties:
+                  operation:
+                    $ref: "#/components/schemas/DeviceOperation"
+        '204':
+          description: "No operation became available during the poll."
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/devices/{id}/operations/{op_id}/result:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+      - $ref: '#/components/parameters/DeviceOperationId'
+    post:
+      operationId: submitDeviceOperationResult
+      summary: Submit a device operation result
+      tags: [Device protocol]
+      description: "The operation must match the path and have a live lease belonging to this device."
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: "object"
+              required: ["operation_id","ok"]
+              properties:
+                operation_id:
+                  type: "string"
+                  format: "uuid"
+                ok:
+                  type: "boolean"
+                output: {}
+
+                error:
+                  type: "string"
+      responses:
+        '200':
+          description: "The result was accepted."
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["accepted"]
+                properties:
+                  accepted:
+                    const: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   # --------------------------------------------------------------- Triggers --
   /v1/triggers:
     get:
       operationId: listTriggers
       summary: List trigger subscriptions
       tags: [Triggers]
-      parameters:
-        - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           description: The subscriptions.
@@ -1344,13 +1946,20 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [subscriptions, schedules, base_url]
                 properties:
-                  triggers:
+                  subscriptions:
                     type: array
                     items:
                       $ref: '#/components/schemas/Trigger'
+                  schedules:
+                    type: array
+                    items: {type: object}
+                  base_url: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
       operationId: createTrigger
       summary: Create a trigger subscription
@@ -1392,7 +2001,7 @@ paths:
                   task_template: Triage yesterday's new issues.
                   autonomous: true
                   schedule:
-                    cron: '0 9 * * 1-5'
+                    cron: '0 9 * * MON-FRI'
                     timezone: Europe/London
                     missed_run_policy: skip
               event:
@@ -1414,13 +2023,19 @@ paths:
             application/json:
               schema:
                 allOf:
-                  - $ref: '#/components/schemas/Trigger'
+                  - $ref: '#/components/schemas/TriggerContract'
                   - type: object
+                    required: [subscription, schedule, token, callback_secret, ingress_path]
                     properties:
+                      subscription:
+                        $ref: '#/components/schemas/Trigger'
+                      schedule: {type: [object, 'null']}
                       token:
                         type: string
                         description: The subscription-scoped trigger token, shown once.
                         examples: ['fbx_trig_2f9c…']
+                      callback_secret: {type: [string, 'null']}
+                      ingress_path: {type: [string, 'null']}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1441,11 +2056,117 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Trigger'
+                allOf:
+                  - $ref: '#/components/schemas/TriggerContract'
+                  - type: object
+                    required: [subscription, schedule, sessions, deliveries, invocations]
+                    properties:
+                      subscription:
+                        $ref: '#/components/schemas/Trigger'
+                      schedule: {type: [object, 'null']}
+                      sessions:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Session'
+                      deliveries: {type: array, items: {type: object}}
+                      invocations: {type: array, items: {type: object}}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateTrigger
+      summary: Update a trigger subscription
+      description: Updates future invocations. Omitted fields stay as saved. An empty callback URL clears the callback, and changing it returns the new secret once.
+      tags: [Triggers]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: {type: string}
+                task_template: {type: string}
+                allow_task_override: {type: boolean}
+                allow_workspace_override: {type: boolean}
+                concurrency_policy:
+                  $ref: '#/components/schemas/ConcurrencyPolicy'
+                callback_url: {type: string}
+                schedule:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    cron: {type: string}
+                    timezone: {type: string}
+                    missed_run_policy: {type: string, enum: [skip, catch_up]}
+      responses:
+        '200':
+          description: The updated subscription and its connection details.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TriggerContract'
+                  - type: object
+                    required: [subscription, schedule, callback_secret]
+                    properties:
+                      subscription:
+                        $ref: '#/components/schemas/Trigger'
+                      schedule: {type: [object, 'null']}
+                      callback_secret: {type: [string, 'null']}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/triggers/{id}/run-now:
+    parameters:
+      - $ref: '#/components/parameters/TriggerId'
+    post:
+      operationId: runTriggerNow
+      summary: Fire an enabled trigger manually
+      description: Uses the stored trigger configuration and renders the task at the current time. Repository event subscriptions require an actual event.
+      tags: [Triggers]
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          description: The accepted run and its current status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, status]
+                properties:
+                  session_id: {type: string, format: uuid}
+                  status:
+                    $ref: '#/components/schemas/SessionStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RunCapacity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/triggers/{id}/invoke:
     parameters:
@@ -1467,6 +2188,11 @@ paths:
       tags: [Triggers]
       security:
         - triggerToken: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Reuse the key with the same request to receive the existing run. Reusing it with a changed request returns 422.
+          schema: {type: string, maxLength: 200}
       requestBody:
         content:
           application/json:
@@ -1502,14 +2228,18 @@ paths:
                     commit_sha: 9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c
       responses:
         '200':
-          description: The run that was created.
+          description: The accepted run, or the existing run on a replay.
           content:
             application/json:
               schema:
                 type: object
+                required: [session_id, status, replay, poll_url]
                 properties:
-                  session:
-                    $ref: '#/components/schemas/Session'
+                  session_id: {type: string, format: uuid}
+                  status:
+                    $ref: '#/components/schemas/SessionStatus'
+                  replay: {type: boolean}
+                  poll_url: {type: string, format: uri-reference}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1524,12 +2254,18 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: |
-            Skipped by the concurrency policy — a run of this subscription is
-            already active and the policy is `skip_if_running`.
+            The invocation was skipped by the concurrency policy, or a
+            request with the same key is still being processed.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RunCapacity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/triggers/{id}/runs/{sid}:
     parameters:
@@ -2473,6 +3209,7 @@ paths:
       tags: [Identity]
       security:
         - sessionCookie: []
+        - pat: []
       responses:
         '200':
           description: The caller's tokens.
@@ -2525,17 +3262,20 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PersonalAccessToken'
-                  - type: object
-                    properties:
-                      token:
-                        type: string
-                        examples: ['fbx_pat_9c2e…']
+                type: object
+                required: [token, pat]
+                properties:
+                  token:
+                    type: string
+                    examples: ['fbx_pat_9c2e…']
+                  pat:
+                    $ref: '#/components/schemas/PersonalAccessToken'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /v1/auth/tokens/{id}:
     parameters:
@@ -2555,8 +3295,18 @@ paths:
       responses:
         '200':
           description: Revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked, id]
+                properties:
+                  revoked: {const: true}
+                  id: {type: string, format: uuid}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -3166,6 +3916,55 @@ paths:
         '403':
           $ref: '#/components/responses/WrongAudience'
 
+  /internal/perplexity/sdk/search/web:
+    post:
+      operationId: perplexityWebSearch
+      summary: Run the frozen task as one governed web search
+      description: |
+        The Perplexity Search SDK presents the tool token. The server checks
+        the frozen query, WebSearch decision and budget. Retries share one
+        execution claim. Only the control plane holds the provider key.
+      tags: [Runner contract]
+      security:
+        - sessionToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query, size]
+              properties:
+                query:
+                  type: object
+                  additionalProperties: false
+                  required: [origin]
+                  properties:
+                    origin: { type: string, minLength: 1 }
+                size: { type: integer, const: 5 }
+      responses:
+        '200':
+          description: Ranked SDK search results.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  hits:
+                    type: array
+                    maxItems: 5
+                    items: { type: object }
+        '400':
+          description: Inactive session or invalid query.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Wrong audience, runtime, policy or budget refusal.
+        '502':
+          description: Search provider failed or returned an invalid response.
+
   /internal/llm/{rest}:
     parameters:
       - name: rest
@@ -3186,8 +3985,8 @@ paths:
         The facade validates the token, enforces the budget stop, swaps in the
         real upstream credential, forwards to the gateway, and tees the
         streaming response to meter usage. It dispatches on the run's harness,
-        speaking the Anthropic Messages dialect or the OpenAI Responses dialect
-        as appropriate.
+        using Anthropic Messages for Claude, OpenAI Responses for Codex and
+        Chat Completions for fx and Pi.
 
         Admission books a durable, request-keyed reservation whose primary key
         becomes the usage entry's external id — which is what makes a retry and
@@ -3531,7 +4330,7 @@ paths:
                   members:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Membership'
+                      $ref: '#/components/schemas/MemberListEntry'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -3565,7 +4364,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Membership'
+                type: object
+                required: [membership]
+                properties:
+                  membership:
+                    $ref: '#/components/schemas/Membership'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3590,6 +4393,14 @@ paths:
       responses:
         '200':
           description: Deactivated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [membership]
+                properties:
+                  membership:
+                    $ref: '#/components/schemas/Membership'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -3825,6 +4636,10 @@ paths:
 
 components:
   securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: The enrolled device's own fbx_dev_ token. Browser session cookies are rejected on device callbacks.
     adminToken:
       type: http
       scheme: bearer
@@ -3871,6 +4686,26 @@ components:
         `ANTHROPIC_API_KEY`.
 
   parameters:
+    RecipeSlug:
+      name: slug
+      in: path
+      required: true
+      schema: {type: string}
+    RecipeInstanceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    DeviceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    DeviceOperationId:
+      name: op_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
     SessionId:
       name: id
       in: path
@@ -3954,7 +4789,13 @@ components:
       schema:
         type: integer
         format: int64
+        minimum: 0
         default: 50
+    Offset:
+      name: offset
+      in: query
+      description: Number of matching rows to skip. Requires compact mode on the runs endpoint.
+      schema: {type: integer, format: int64, minimum: 0, default: 0}
     Csrf:
       name: x-fluidbox-csrf
       in: header
@@ -3966,6 +4807,41 @@ components:
         examples: ['1']
 
   responses:
+    Unprocessable:
+      description: The request body could be read but its contents were rejected.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RunCapacity:
+      description: The run queue is full. Wait for the interval in Retry-After before retrying.
+      headers:
+        Retry-After:
+          schema: {type: integer, minimum: 0}
+          description: The retry interval in seconds.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RecipePlan:
+      description: The dry-run plan. No deployment was written.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [plan]
+            properties:
+              plan: {type: object}
+    RecipeInstance:
+      description: The updated deployment.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [instance]
+            properties:
+              instance:
+                $ref: '#/components/schemas/RecipeInstance'
     BadRequest:
       description: The request was malformed or failed validation.
       content:
@@ -4018,6 +4894,141 @@ components:
                 error: wrong_audience
 
   schemas:
+    ActivitySession:
+      type: object
+      required: [id, agent_id, task, status, autonomy, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        agent_id: {type: string, format: uuid}
+        task: {type: string}
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        autonomy: {type: string}
+        created_at: {type: string, format: date-time}
+        trigger: {type: [object, 'null']}
+        base_commit: {type: [string, 'null']}
+        repo_source: {type: object}
+        result_summary:
+          type: [string, 'null']
+          description: A preview of up to 512 characters followed by an ellipsis if shortened.
+    Recipe:
+      type: object
+      required: [id, slug, name, description, category, tags, tier, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        tenant_id: {type: [string, 'null'], format: uuid}
+        slug: {type: string}
+        name: {type: string}
+        description: {type: string}
+        tagline: {type: string}
+        category: {type: string}
+        tags: {type: array, items: {type: string}}
+        tier: {type: string}
+        icon: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        disabled_at: {type: [string, 'null'], format: date-time}
+    RecipeCatalogEntry:
+      type: object
+      required: [id, slug, name, category, tags, tier, custom, latest_version, facets]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {type: string}
+        name: {type: string}
+        tagline: {type: string}
+        category: {type: string}
+        tags: {type: array, items: {type: string}}
+        tier: {type: string}
+        icon: {type: string}
+        custom: {type: boolean}
+        latest_version: {type: integer}
+        facets: {type: object}
+        updated_at: {type: string, format: date-time}
+    RecipeVersion:
+      type: object
+      required: [version, definition, params_schema, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        recipe_id: {type: string, format: uuid}
+        tenant_id: {type: [string, 'null'], format: uuid}
+        version: {type: integer}
+        author: {type: string}
+        definition: {type: object}
+        params_schema: {type: object}
+        changelog: {type: [string, 'null']}
+        created_at: {type: string, format: date-time}
+    RecipeInstance:
+      type: object
+      required: [id, tenant_id, recipe_id, recipe_slug, recipe_version, name, params, status]
+      properties:
+        id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        recipe_id: {type: string, format: uuid}
+        recipe_slug: {type: string}
+        recipe_version: {type: integer}
+        name: {type: string}
+        params: {type: object}
+        params_digest: {type: string}
+        status: {type: string, enum: [active, paused, deleted]}
+        created_by_user_id: {type: [string, 'null'], format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        deleted_at: {type: [string, 'null'], format: date-time}
+    DeviceOperation:
+      type: object
+      required: [protocol, operation_id, device_id, session_id, tool, arguments, issued_at, expires_at]
+      properties:
+        protocol: {const: 1}
+        operation_id: {type: string, format: uuid}
+        device_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        tool: {type: string}
+        arguments: {}
+        issued_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+    PolicyMatrixRow:
+      type: object
+      required: [tool, group, server, status]
+      properties:
+        tool: {type: string}
+        group: {type: [string, 'null']}
+        server: {type: [string, 'null']}
+        status:
+          type: object
+          required: [status, action]
+          properties:
+            status: {type: string, enum: [unconditional, conditional, default]}
+            action: {type: string, enum: [allow, approve, deny]}
+            rule: {type: integer, minimum: 0}
+            constraints: {type: object}
+          allOf:
+            - if:
+                properties:
+                  status: {const: unconditional}
+              then:
+                required: [rule]
+            - if:
+                properties:
+                  status: {const: conditional}
+              then:
+                required: [rule, constraints]
+    TriggerContract:
+      type: object
+      required: [base_url, invoke_url, poll_url_template, ingress_url]
+      properties:
+        base_url: {type: string}
+        invoke_url: {type: string}
+        poll_url_template: {type: string}
+        ingress_url: {type: [string, 'null']}
+    ConcurrencyPolicy:
+      type: string
+      enum: [allow, skip_if_running, replace]
+    AgentNetworkRequest:
+      type: object
+      properties:
+        mode: {type: string, enum: [offline, approved, public], default: offline}
+        targets: {type: array, items: {type: object}}
+        duration_secs: {type: [integer, 'null'], minimum: 0}
     Error:
       type: object
       description: The uniform error body used by every plane.
@@ -4036,19 +5047,22 @@ components:
         Budgets can be tightened per run but never loosened past the policy.
       properties:
         max_wall_clock_secs:
-          type: integer
+          type: [integer, 'null']
+          minimum: 0
           format: int64
           examples: [1800]
         max_tokens:
-          type: integer
+          type: [integer, 'null']
+          minimum: 0
           format: int64
           examples: [1000000]
         max_cost_usd:
-          type: number
+          type: [number, 'null']
           format: double
           examples: [2.5]
         max_tool_calls:
-          type: integer
+          type: [integer, 'null']
+          minimum: 0
           format: int64
           examples: [200]
 
@@ -4060,6 +5074,8 @@ components:
         are terminal.
       enum:
         - created
+        - awaiting_authorization
+        - queued
         - provisioning
         - initializing
         - running
@@ -4083,6 +5099,11 @@ components:
 
     CheckoutMode:
       type: string
+      description: |
+        Records the requested checkout intent in the run specification. Both
+        modes currently prepare a fresh, writable copy of the repository.
+        Choosing `read_only` leaves filesystem permissions and tool permissions
+        unchanged. The run's `trust_tier` and policy govern write tools.
       enum: [writable_copy, read_only]
       default: writable_copy
 
@@ -4165,8 +5186,8 @@ components:
     ConnectionRequirement:
       type: object
       description: |
-        What an agent declares it needs — **what**, never **whose**. Resolved
-        per run into a concrete binding.
+        Declares the connection and tools needed by an agent. Resolved per run
+        into a concrete binding.
 
         `required_tools` is a contract with fail-closed satisfaction: every
         entry must exist in the bound connection's snapshot at run creation, or
@@ -4194,7 +5215,9 @@ components:
         organization_connection_id:
           type: string
           format: uuid
-          description: Exact organization connection to use with organization binding mode.
+          description: |
+            With organization binding mode, require this specific organization
+            connection. The connector URL and tool snapshot must still match.
 
     CreateAgent:
       type: object
@@ -4202,6 +5225,8 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
+          description: The exact name. It must contain a non-whitespace character. Leading and trailing spaces are preserved.
         description:
           type: string
         harness:
@@ -4209,6 +5234,9 @@ components:
           description: From `/v1/harnesses`. Defaults to the deployment default.
         model:
           type: string
+        reasoning_effort:
+          type: [string, 'null']
+          description: Choose from the runtime model’s effort_levels. Omit or use null to inherit on the same model and runtime. An empty string restores the default.
         system_prompt:
           type: string
           description: Who the agent is. Distinct from the per-run task.
@@ -4236,6 +5264,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ConnectionRequirement'
+        network:
+          $ref: '#/components/schemas/AgentNetworkRequest'
 
     AddRevision:
       type: object
@@ -4246,14 +5276,19 @@ components:
       properties:
         base_rev:
           type: integer
+          format: int32
           minimum: 0
-          description: Revision the edit was based on. Zero represents an empty history.
+          description: The revision number used for the edit, or zero for an agent without any revisions.
         harness:
           type: string
         model:
           type: string
+        reasoning_effort:
+          type: [string, 'null']
+          description: Choose from the runtime model’s effort_levels. Omit or use null to inherit on the same model and runtime. An empty string restores the default.
         system_prompt:
-          type: string
+          type: [string, 'null']
+          description: Omit or use null to inherit. Send an empty string to clear the instructions.
         policy:
           type: string
         runner_image:
@@ -4270,6 +5305,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ConnectionRequirement'
+        network:
+          $ref: '#/components/schemas/AgentNetworkRequest'
 
     Policy:
       type: object
@@ -4304,17 +5341,18 @@ components:
 
     Agent:
       type: object
+      required: [id, tenant_id, name, description, created_at]
       properties:
         id:
+          type: string
+          format: uuid
+        tenant_id:
           type: string
           format: uuid
         name:
           type: string
         description:
-          type: string
-        current_revision_id:
-          type: string
-          format: uuid
+          type: [string, 'null']
         created_at:
           type: string
           format: date-time
@@ -4322,6 +5360,7 @@ components:
     AgentRevision:
       type: object
       description: Immutable once written.
+      required: [id, agent_id, rev, harness, model, system_prompt, policy_id, runner_image, budgets, default_workspace, capability_bundles, connection_requirements, network, created_at]
       properties:
         id:
           type: string
@@ -4329,28 +5368,39 @@ components:
         agent_id:
           type: string
           format: uuid
-        revision:
-          type: integer
+        rev: {type: integer, format: int32, minimum: 1}
         harness:
           type: string
         model:
           type: string
+        reasoning_effort:
+          type: [string, 'null']
+          description: Choose from the runtime model’s effort_levels. Omit or use null to inherit on the same model and runtime. An empty string restores the default.
         system_prompt:
-          type: string
-        policy_name:
-          type: string
+          type: [string, 'null']
+        policy_id: {type: string, format: uuid}
         runner_image:
           type: string
         budgets:
           $ref: '#/components/schemas/Budgets'
+        default_workspace: {type: [object, 'null']}
         capability_bundles:
           type: array
           items:
-            type: string
+            type: object
+            required: [id, name, version]
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              version: {type: integer}
         connection_requirements:
           type: array
           items:
             $ref: '#/components/schemas/ConnectionRequirement'
+        network:
+          anyOf:
+            - $ref: '#/components/schemas/AgentNetworkRequest'
+            - type: 'null'
         created_at:
           type: string
           format: date-time
@@ -4364,8 +5414,9 @@ components:
           description: The agent's name or id.
         expected_rev:
           type: integer
+          format: int32
           minimum: 1
-          description: Revision the caller reviewed before starting the run.
+          description: The agent revision shown at review. If the head has changed, the run is refused with HTTP 409.
         task:
           type: string
           description: What to do this time. Distinct from the agent's system prompt.
@@ -4396,23 +5447,6 @@ components:
           additionalProperties:
             type: string
             format: uuid
-
-    ActivitySession:
-      type: object
-      required: [id, agent_id, task, status, autonomy, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        agent_id: { type: string, format: uuid }
-        task: { type: string }
-        status: { type: string }
-        autonomy: { type: string }
-        created_at: { type: string, format: date-time }
-        trigger: { type: [object, "null"] }
-        base_commit: { type: [string, "null"] }
-        repo_source: { type: [string, "null"] }
-        result_summary:
-          type: [string, "null"]
-          description: Summary truncated for the activity list.
 
     Session:
       type: object
@@ -4504,15 +5538,16 @@ components:
           type: string
         status:
           type: string
-          enum: [pending, approved_once, approved_session, denied, expired]
+          enum: [pending, approved_once, approved_session, denied, expired, cancelled]
+          description: Expiry is recorded by timeout. Finalizing a run closes any pending approvals as cancelled.
         requested_at:
           type: string
           format: date-time
         decided_at:
-          type: string
+          type: [string, 'null']
           format: date-time
         decided_by:
-          type: string
+          type: [string, 'null']
 
     PermissionDecision:
       type: object
@@ -4571,7 +5606,12 @@ components:
       properties:
         cron:
           type: string
-          examples: ['0 9 * * 1-5']
+          description: |
+            For five fields use minute, hour, day of month, month and weekday.
+            Prefer weekday names when importing schedules. FluidBox numbers
+            Sunday as 1 and Saturday as 7. When both day of month and weekday
+            are restricted, both must match.
+          examples: ['0 9 * * MON-FRI']
         timezone:
           type: string
           description: An IANA name. Explicit so the next fire time is DST-correct.
@@ -4657,34 +5697,45 @@ components:
 
     Trigger:
       type: object
+      required: [id, tenant_id, name, agent_id, trigger_kind, enabled, concurrency_policy, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
+        tenant_id: {type: string, format: uuid}
         name:
           type: string
         agent_id:
           type: string
           format: uuid
+        pinned_revision_id: {type: [string, 'null'], format: uuid}
         trigger_kind:
           type: string
           enum: [api, schedule, event]
         enabled:
           type: boolean
+        task_template: {type: [string, 'null']}
+        allow_task_override: {type: boolean}
+        allow_workspace_override: {type: boolean}
+        autonomy: {type: [string, 'null']}
         concurrency_policy:
-          type: string
-          enum: [allow, skip_if_running, replace]
-        callback_url:
-          type: string
-          format: uri
-        schedule:
-          $ref: '#/components/schemas/ScheduleInput'
-        next_fire_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/ConcurrencyPolicy'
+        budget_override:
+          anyOf:
+            - $ref: '#/components/schemas/Budgets'
+            - type: 'null'
+        workspace_override: {type: [object, 'null']}
+        result_destinations: {type: array, items: {type: object}}
+        connection_id: {type: [string, 'null'], format: uuid}
+        resource_selector: {type: [object, 'null']}
+        event_filter: {type: [object, 'null']}
+        event_publish: {type: [object, 'null']}
+        capability_bundles: {type: [array, 'null'], items: {type: string}}
+        authority_generation: {type: integer}
         created_at:
           type: string
           format: date-time
+        updated_at: {type: string, format: date-time}
 
     CreateConnection:
       type: object
@@ -5009,21 +6060,27 @@ components:
 
     PersonalAccessToken:
       type: object
+      required: [id, tenant_id, membership_id, user_id, name, display_prefix, created_at, expires_at, last_used_at, revoked_at]
       properties:
         id:
           type: string
           format: uuid
+        tenant_id: {type: string, format: uuid}
+        membership_id: {type: [string, 'null'], format: uuid}
+        user_id: {type: [string, 'null'], format: uuid}
         name:
-          type: string
+          type: [string, 'null']
+        display_prefix: {type: [string, 'null']}
         created_at:
           type: string
           format: date-time
         expires_at:
-          type: string
+          type: [string, 'null']
           format: date-time
         last_used_at:
-          type: string
+          type: [string, 'null']
           format: date-time
+        revoked_at: {type: [string, 'null'], format: date-time}
 
     Org:
       type: object
@@ -5076,22 +6133,38 @@ components:
 
     Membership:
       type: object
+      required: [id, tenant_id, user_id, roles, status, created_at, updated_at, deactivated_at]
       properties:
         id:
           type: string
           format: uuid
+        tenant_id: {type: string, format: uuid}
         user_id:
           type: string
           format: uuid
-        email:
-          type: string
-          format: email
         roles:
           type: array
           items:
             type: string
-        active:
-          type: boolean
+        status: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        deactivated_at: {type: [string, 'null'], format: date-time}
+
+    MemberListEntry:
+      type: object
+      required: [membership_id, user_id, roles, membership_status, email, name, user_status, idp_config_id, created_at, last_login_at]
+      properties:
+        membership_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+        roles: {type: array, items: {type: string}}
+        membership_status: {type: string}
+        email: {type: [string, 'null'], format: email}
+        name: {type: [string, 'null']}
+        user_status: {type: string}
+        idp_config_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        last_login_at: {type: [string, 'null'], format: date-time}
 
     GithubAppRegistration:
       type: object

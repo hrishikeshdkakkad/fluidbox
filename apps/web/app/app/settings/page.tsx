@@ -57,7 +57,10 @@ export default function Settings() {
             catalog.harnesses.length === 0 ? <p className="setting-hint">No runtimes configured.</p> :
             catalog.harnesses.map(h => (
               <div className="setting-line" key={h.id}>
-                <div>{h.display_name}<small>{h.default_model ? "Default model · " + h.default_model : "No default model"}</small></div>
+                <div>{h.display_name}<small>{h.default_model ? "Default model · " + h.default_model : "No default model"}</small>
+                  {h.model_source === "fallback" && <small>Using configured models while discovery is unavailable.</small>}
+                  {h.available && <small>{h.models.length} {h.models.length === 1 ? "model" : "models"} · {h.model_source === "provider" ? "Provider catalog" : "Configured catalog"}</small>}
+                </div>
                 <span className={h.available ? "badge ok" : "badge"}>{h.available ? "Available" : "Unavailable"}</span>
               </div>
             ))}

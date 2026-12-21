@@ -35,12 +35,20 @@ updates:
     directories:
       - /images/sandbox-runner/runner
       - /images/codex-runner/runner
+      - /images/fx-runner/runner
+      - /images/pi-runner/runner
     schedule:
       interval: weekly
     groups:
       runner-minor-patch:
         update-types: ["minor", "patch"]
     ignore:
+      # Newer releases drop `approval_policy = "untrusted"`, which forces every
+      # exec through the gate. Take these by hand, with a replacement policy.
+      - dependency-name: "@openai/codex"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@earendil-works/pi-coding-agent"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "@anthropic-ai/claude-agent-sdk"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@modelcontextprotocol/sdk"
@@ -55,6 +63,9 @@ updates:
     directories:
       - /images/sandbox-runner
       - /images/codex-runner
+      - /images/fx-runner
+      - /images/pi-runner
+      - /images/perplexity-runner
     schedule:
       interval: weekly
     ignore:

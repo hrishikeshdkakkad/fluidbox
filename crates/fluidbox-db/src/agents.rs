@@ -23,6 +23,7 @@ pub struct AgentRevisionRow {
     pub harness: String,
     pub runner_image: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub policy_id: Uuid,
     pub budgets: Value,
@@ -45,6 +46,7 @@ pub struct NewAgentRevision<'a> {
     pub harness: &'a str,
     pub runner_image: &'a str,
     pub model: &'a str,
+    pub reasoning_effort: Option<&'a str>,
     pub system_prompt: Option<&'a str>,
     pub policy_id: Uuid,
     pub budgets: &'a Value,
@@ -252,6 +254,7 @@ pub async fn append_agent_revision_tx(
             harness,
             runner_image,
             model,
+            reasoning_effort: None,
             system_prompt,
             policy_id,
             budgets,
@@ -321,8 +324,8 @@ async fn insert_agent_revision_tx(
     sqlx::query_as(
         "insert into agent_revisions
            (id, agent_id, rev, harness, runner_image, model, system_prompt, policy_id, budgets,
-            default_workspace, capability_bundles, connection_requirements, network)
-         select $1, $2, $3::integer + 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+            default_workspace, capability_bundles, connection_requirements, network, reasoning_effort)
+         select $1, $2, $3::integer + 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15
          where exists (select 1 from agents a where a.id = $2 and a.tenant_id = $14)
            and exists (select 1 from policies p where p.id = $8 and p.tenant_id = $14)
          returning *",
@@ -341,6 +344,7 @@ async fn insert_agent_revision_tx(
     .bind(input.connection_requirements)
     .bind(input.network)
     .bind(tenant_id)
+    .bind(input.reasoning_effort)
     .fetch_one(&mut **tx)
     .await
 }
@@ -455,6 +459,7 @@ mod tests {
                 harness: "claude-agent-sdk",
                 runner_image: "image",
                 model: "claude-haiku-4-5",
+                reasoning_effort: None,
                 system_prompt: Some(prompt),
                 policy_id: self.policy_id,
                 budgets: &self.budgets,
@@ -479,6 +484,30 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn effort_belongs_to_one_immutable_revision() {
+        let Some(f) = AgentFixture::connect().await else {
+            return;
+        };
+        let mut first = f.revision("review");
+        first.model = "claude-sonnet-4-6";
+        first.reasoning_effort = Some("high");
+        let (agent, original) = register_agent(&f.pool, f.scope, "reviewer", None, first)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut second = f.revision("review");
+        second.model = "claude-sonnet-4-6";
+        append_agent_revision_if_current(&f.pool, f.scope, agent.id, original.rev, second)
+            .await
+            .unwrap();
+        let rows = list_revisions(&f.pool, f.scope, agent.id).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].reasoning_effort, None);
+        assert_eq!(rows[1].reasoning_effort.as_deref(), Some("high"));
+        f.cleanup().await;
     }
 
     #[tokio::test]

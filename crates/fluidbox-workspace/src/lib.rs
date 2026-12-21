@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 pub mod archive;
 pub mod collect;
+mod scratch;
+pub use scratch::materialize_scratch;
 /// Where the packed archive LIVES (Phase F, Task 4) — node-local files or an
 /// S3-compatible bucket. Behind the `store` feature so the in-pod `workspaced`
 /// binary never links an HTTP client or an async runtime.

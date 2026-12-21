@@ -35,7 +35,7 @@ WORKDIR /opt/fluidbox-codex
 COPY codex-runner/runner/package.json codex-runner/runner/package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY codex-runner/runner/index.mjs ./index.mjs
+COPY codex-runner/runner/index.mjs codex-runner/runner/exec-approval.mjs ./
 COPY codex-runner/config.toml ./config.toml
 COPY codex-runner/rules ./rules
 # The shared runner contract lib + shims.

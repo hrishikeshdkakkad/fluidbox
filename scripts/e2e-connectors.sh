@@ -625,7 +625,7 @@ say "REFRESH — reactive 401 + atomic rotation (old token dead) + proactive pre
 # Phase C: the OAuth custody rides the connection; the agent declares a
 # requirement (slot fx-notion) that create_run resolves to the fx-notion
 # connection's snapshot — the broker mint/refresh/rotation below is unchanged.
-post "/agents" "{\"name\":\"conn-nt-$$\",\"policy\":\"conn-e2e\",\"connection_requirements\":[{\"slot\":\"fx-notion\",\"connector\":{\"url\":\"http://127.0.0.1:$AS_PORT/mcp\",\"slug\":\"fx-notion\"},\"required_tools\":[\"nt_search\"],\"binding_mode\":\"organization\"}]}" >/dev/null
+post "/agents" "{\"name\":\"conn-nt-$$\",\"policy\":\"conn-e2e\",\"connection_requirements\":[{\"slot\":\"fx-notion\",\"connector\":{\"url\":\"http://127.0.0.1:$AS_PORT/mcp\",\"slug\":\"fx-notion\"},\"required_tools\":[\"nt_search\"],\"binding_mode\":\"organization\",\"organization_connection_id\":\"$NTCONN\"}]}" >/dev/null
 SID_NT=$(probe_session "conn-nt-$$")
 TOK_NT=$(token_for "$SID_NT")
 R=$(broke "$SID_NT" "$TOK_NT" n1 "mcp__fx-notion__nt_search" '{"query":"roadmap"}')
@@ -687,8 +687,15 @@ AUTH_URL2=$(go_authz "$JAR_CIMD" "$(jb "['go_url']")")
 # through to DCR, which POSTs our metadata instead.
 echo "$AUTH_URL2" | grep -q "client_id=dcr-client-" \
   && ok "CIMD advertised but public URL is loopback http → DCR used (eligibility guard)" || no "guard client_id: $AUTH_URL2"
-[ "$(as_field "['register'].__len__()")" = "$((REG_BEFORE + 1))" ] \
-  && ok "fresh DCR registration minted for the new connection" || no "register count: $(as_field "['register'].__len__()")"
+# Registration is shared by issuer and redirect URI. A second connection
+# must reuse the original client, even when the AS also advertises CIMD.
+client_id_of() {
+  python3 -c 'import sys,urllib.parse as u;print(u.parse_qs(u.urlsplit(sys.argv[1]).query)["client_id"][0])' "$1"
+}
+DCR_CLIENT=$(client_id_of "$AUTH_URL")
+[ -n "$DCR_CLIENT" ] && [ "$(client_id_of "$AUTH_URL2")" = "$DCR_CLIENT" ] \
+  && [ "$(as_field "['register'].__len__()")" = "$REG_BEFORE" ] \
+  && ok "same issuer and redirect reuse one DCR client" || no "unexpected DCR identity or registration count"
 CB2=$(complete_cb "$JAR_CIMD" "$(cb_from_authz "$AUTH_URL2")")
 echo "$CB2" | grep -q "Connected" && ok "guarded dance completed" || no "guarded callback: $CB2"
 # Reconnect re-resolution: seed the pre-guard footgun — a STORED CIMD
@@ -729,7 +736,9 @@ CODE=$(curl -s -o "$B" -w "%{http_code}" "http://127.0.0.1:8787/v1/oauth/callbac
 # ── Revoke → fail closed → reconnect revives ──────────────────────────────
 say "FAIL-CLOSED — invalid_grant ⇒ connection error ⇒ zero-spend refusal ⇒ reconnect"
 SID_R=$(probe_session "conn-nt-$$")
+[ -n "$SID_R" ] || { no "revocation probe session did not start"; exit 1; }
 TOK_R=$(token_for "$SID_R")
+[ -n "$TOK_R" ] || { no "revocation probe never acquired a tool token"; exit 1; }
 as_admin revoke
 as_admin expire-access
 R=$(broke "$SID_R" "$TOK_R" n5 "mcp__fx-notion__nt_search" '{"query":"post revoke"}')

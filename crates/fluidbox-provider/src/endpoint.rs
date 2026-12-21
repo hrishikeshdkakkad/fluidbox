@@ -18,11 +18,8 @@
 //!
 //! Precedence mirrors the CLI: `DOCKER_HOST` → `DOCKER_CONTEXT` → the
 //! `currentContext` in `$DOCKER_CONFIG/config.json` (default `~/.docker`) → the
-//! default socket. An explicit `DOCKER_HOST` keeps the exact pre-existing
-//! connection path (see [`Endpoint::context_host`]), so nothing changes for a
-//! deployment that already sets it — including the server image, which has no
-//! docker config directory and therefore resolves to the default socket as
-//! before.
+//! default socket. Explicit hosts use the specified transport. An invalid
+//! override must fail instead of selecting a different daemon.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -31,7 +28,7 @@ use std::path::{Path, PathBuf};
 /// messages so "which daemon did the control plane use?" has a stated answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// `DOCKER_HOST` was set; bollard's own handling of it is left untouched.
+    /// An explicit `DOCKER_HOST` takes priority over context discovery.
     EnvHost(String),
     /// The active docker context named an endpoint.
     Context { name: String, host: String },
@@ -49,10 +46,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The host to hand to `Docker::connect_with_host`, when the endpoint came
-    /// from a docker context. `None` means "use bollard's local defaults",
-    /// which is the unchanged behavior for `DOCKER_HOST` and for the default
-    /// socket.
+    /// Return the host only when it was discovered from a Docker context.
     pub fn context_host(&self) -> Option<&str> {
         match &self.source {
             Source::Context { host, .. } => Some(host),
@@ -243,9 +237,8 @@ mod tests {
     }
 
     #[test]
-    fn docker_host_keeps_the_pre_existing_path_untouched() {
+    fn docker_host_takes_precedence_over_context() {
         // An explicit DOCKER_HOST must not be second-guessed by a context:
-        // `context_host` is None, so the caller stays on bollard's defaults.
         let ep = resolve(
             Some("unix:///run/user/1000/docker.sock"),
             Some("colima"),

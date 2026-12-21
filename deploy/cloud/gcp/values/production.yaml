@@ -210,7 +210,7 @@ gke:
     timeoutSec: 3600
     drainingTimeoutSec: 60
     healthCheck:
-      requestPath: /v1/health
+      requestPath: /v1/health/ready
       port: 8787
   frontendConfig:
     enabled: true

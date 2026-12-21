@@ -231,6 +231,7 @@ export function loadRunnerEnv() {
     TASK,
     AUTONOMY: process.env.FLUIDBOX_AUTONOMY || "supervised",
     MODEL: process.env.FLUIDBOX_MODEL || "",
+    REASONING_EFFORT: process.env.FLUIDBOX_REASONING_EFFORT || "",
     WORKSPACE: process.env.FLUIDBOX_WORKSPACE || "/workspace",
     SYSTEM_PROMPT: process.env.FLUIDBOX_SYSTEM_PROMPT || undefined,
     MAX_TURNS: parseInt(process.env.FLUIDBOX_MAX_TURNS || "60", 10),
@@ -565,11 +566,19 @@ export class RunnerClient {
     // The server makes /result idempotent to the terminal-transition token
     // revoke (a revoked token whose session is already terminal is ACKed
     // 200), so a lost-response retry never needs a runner-side 401 hack.
-    await this.#post(
-      `${this.sessionBase()}/result`,
-      { outcome, summary: (summary || "").slice(0, 4000) },
-      { retries: 5 },
-    );
+    // This same field backs summary.md. A preview cut here permanently loses
+    // report bytes and can leave a lone UTF-16 surrogate that JSON rejects.
+    const url = this.sessionBase() + "/result";
+    const report = (summary ?? "").toWellFormed();
+    try {
+      await this.#post(url, { outcome, summary: report }, { retries: 5 });
+    } catch (error) {
+      if (error.status !== 413 || !report) throw error;
+      // The deployment's request ceiling is authoritative. A 413 means no
+      // result was admitted. Still finalize, explicitly marking the omission.
+      const notice = `Report omitted: ${Buffer.byteLength(report)} bytes exceeded the server request limit.`;
+      await this.#post(url, { outcome, summary: notice }, { retries: 5 });
+    }
   }
 }
 

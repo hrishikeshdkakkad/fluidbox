@@ -1542,15 +1542,13 @@ mod tests {
                 "{file} must take the socket peer as a handler parameter"
             );
         }
-        // The extension only exists because both listeners are built with it.
+        // shutdown::tests exercises ConnectInfo over both actual sockets.
+        // Keep this call-site guard so main cannot bypass that shared path.
         let main_src = include_str!("main.rs");
-        assert_eq!(
-            main_src
-                .matches("into_make_service_with_connect_info::<SocketAddr>()")
-                .count(),
-            2,
-            "both planes must supply ConnectInfo or the guard degrades to unverifiable"
-        );
+        assert!(main_src.contains("shutdown::serve("));
+        for plane in ["public", "internal"] {
+            assert!(main_src.contains(&format!("({plane}_listener, {plane}_app)")));
+        }
         // The orchestrator must actually RECORD an identity, or every run is
         // unbindable and the guard never has anything to compare against.
         let orch = include_str!("orchestrator.rs");

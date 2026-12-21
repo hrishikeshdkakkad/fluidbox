@@ -758,7 +758,7 @@ fn refuse_dial(host: &str, t: crate::governor::Throttled) -> DispatchOutcome {
 /// `session` is the RUN's session id, used only to resolve the invoking user for
 /// the per-user dimension. A DB failure DEGRADES (admit on the local verdict) —
 /// see `governor::EgressGovernor::fold_durable`.
-async fn governor_gate_durable(
+pub(crate) async fn governor_gate_durable(
     state: &AppState,
     scope: fluidbox_db::TenantScope,
     session: uuid::Uuid,
