@@ -14,13 +14,19 @@ import {
   EventRow,
   workspaceLabel,
 } from "../../../lib/api";
-import { ApprovalActions } from "../../../components/ApprovalActions";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { CalendarClock } from "lucide-react";
+import { type MintedAutomation, RunComposer, ShowAutomationSecrets } from "../../../components/RunComposer";
+import { ApprovalCard } from "../../../components/ApprovalCard";
+import { RepeatRun } from "../../../components/RepeatRun";
+import { RunReport } from "../../../components/RunReport";
+import { actionableApprovals, deniedActions, originLabel, reportText, runFeedback, toolLabel } from "../../../lib/run-display";
 import { Breadcrumb } from "../../../components/Breadcrumb";
 import {
   Pill,
   AutoPill,
   DiffView,
-  InlineMarkdown,
   LoadingRows,
   short,
 } from "../../../components/bits";
@@ -29,7 +35,12 @@ import { useSmartPolling } from "../../../lib/useSmartPolling";
 
 export default function SessionDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const router = useRouter();
+  const [scheduling, setScheduling] = useState(false);
+  const [minted, setMinted] = useState<MintedAutomation | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [selected, setSelected] = useState<"Result" | "Timeline" | "Details" | null>(null);
+  const [fullTask, setFullTask] = useState(false);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -146,39 +157,36 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
     }
   };
 
-  const pending = approvals.filter((a) => a.status === "pending");
+  const denied = deniedActions(events);
+  const pending = actionableApprovals(session?.status, approvals);
   const diff = artifacts.find((a) => a.kind === "diff");
   const summary = artifacts.find((a) => a.kind === "summary");
   const terminal = session ? isTerminal(session.status) : false;
   // The session row already carries the summary, so the outcome can render
   // while the separate /artifacts read is still in flight; the artifact wins
   // once it lands because it is the fuller text.
-  const resultText = summary?.content ?? session?.result_summary ?? null;
-
-  /**
-   * What the run actually did. For a finished run this is the whole point of
-   * the page, so it renders ABOVE the timeline — it used to sit below ~60 rows
-   * of tool/model/decision entries, which meant the one sentence a person came
-   * for was the last thing they could reach. A live run has no outcome yet, so
-   * there it stays below and the streaming timeline keeps the lead.
-   */
+  const resultText = reportText(summary?.content, session?.result_summary);
+  const feedback = session && terminal ? runFeedback(session, events) : null;
+  const agentName = session?.run_spec?.agent_name;
+  const canSchedule = session?.status === "completed" && agentName &&
+    !session.trigger?.subscription_id && (!session.trigger || session.trigger.kind === "manual");
+  const tab = selected ?? (terminal ? "Result" : "Timeline");
+  const showReport = resultText && resultText !== feedback?.reason;
   const outcome = (
     <>
-      {resultText && (
-        <>
-          <div className="sectitle">result</div>
-          <div className="panel pad" style={{ whiteSpace: "pre-wrap", fontSize: 13.5 }}>
-            <InlineMarkdown text={resultText} />
-          </div>
-        </>
+      {feedback?.title && <div className="run-feedback panel pad" role="status">
+        <h2>{feedback.title}</h2>
+        {feedback.reason && <p>{feedback.reason}</p>}
+        <p>{feedback.help}</p>
+        <button className="btn sm" type="button" onClick={() => setSelected("Timeline")}>View timeline</button>
+      </div>}
+      {showReport && <RunReport text={resultText} id={id} title={feedback?.title ? "Partial output" : "Result"} />}
+      {feedback?.message && feedback.message !== resultText && (
+        <RunReport text={feedback.message} id={id} title="Last agent message" />
       )}
-      {terminal && !resultText && !loadError && (
-        <>
-          <div className="sectitle">result</div>
-          <div className="panel pad">
-            <div className="empty">No result was collected for this run.</div>
-          </div>
-        </>
+      {!terminal && !resultText && <p className="feed-empty">Results will appear here as the agent finishes. Follow progress in the timeline.</p>}
+      {terminal && !resultText && !feedback?.title && !feedback?.message && !loadError && (
+        <p className="feed-empty">The agent returned no text. Check the timeline and any file changes below.</p>
       )}
       {diff && (
         <>
@@ -191,32 +199,44 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
 
   return (
     <>
-      <div className="pagehead">
+      <div className="pagehead run-detail-head">
         <div style={{ minWidth: 0 }}>
           <Breadcrumb leaf={short(id)} />
           <h1
             className="title"
             title={session?.task || undefined}
             style={{
-              fontSize: 18,
+              fontSize: 20,
               display: "-webkit-box",
-              WebkitLineClamp: 2,
+              WebkitLineClamp: fullTask || (session?.task.length ?? 0) <= 140 ? "unset" : 2,
+              whiteSpace: "pre-wrap",
               WebkitBoxOrient: "vertical",
               overflow: "hidden",
             }}
           >
             {session?.task || "…"}
           </h1>
-          <div className="sub" style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 8 }}>
-            {session && <Pill status={session.status} />}
+          {session && session.task.length > 140 && <button className="task-expand" aria-expanded={fullTask}
+            onClick={() => setFullTask(value => !value)}>{fullTask ? "Show less" : "Show full task"}</button>}
+          <div className="sub" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 8 }}>
+            {session && agentName && <Link className="link" href={"/app/agents/" + session.agent_id}>{agentName}</Link>}
+            {session && <Pill status={session.status} hasDenials={denied.count > 0} />}
             {session && session.autonomy === "autonomous" && <AutoPill autonomy={session.autonomy} />}
-            {session?.trigger && session.trigger.kind !== "manual" && (
-              <span className="chip">
-                via <b>{session.trigger.actor || session.trigger.kind}</b>
-              </span>
-            )}
+            {session?.trigger?.subscription_id ? (
+              <Link className="link" href={`/app/automations/${session.trigger.subscription_id}`}>
+                {originLabel(session.trigger)} →
+              </Link>
+            ) : session && <span>{originLabel(session.trigger)}</span>}
+            {session && <span>{new Date(session.created_at).toLocaleString()}</span>}
+            {typeof usage?.cost_usd === "number" && <span>${usage.cost_usd.toFixed(4)}</span>}
           </div>
         </div>
+        {session && terminal && <div className="page-actions run-actions">
+          {canSchedule && <button className="btn sm" type="button" onClick={() => setScheduling(true)}>
+            <CalendarClock size={15} /> Schedule task
+          </button>}
+          <RepeatRun session={session} />
+        </div>}
         {session && !terminal && (
           <button
             className="btn danger"
@@ -228,6 +248,17 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
           </button>
         )}
       </div>
+
+      {scheduling && session && agentName && <RunComposer
+        fromRun={{ agent: agentName, task: session.task }}
+        onClose={() => setScheduling(false)}
+        onRunCreated={next => router.push("/app/sessions/" + next)}
+        onAutomationCreated={result => { setScheduling(false); setMinted(result); }}
+      />}
+      {minted && <ShowAutomationSecrets minted={minted} onClose={() => {
+        setMinted(null);
+        router.push("/app/automations/" + minted.subscription.id);
+      }} />}
 
       {loadError && hasSnapshot && (
         <div className="err" role="alert">
@@ -269,38 +300,34 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
         </>
       ) : (
       <>
-      {/* Approval banners */}
-      {pending.map((a) => (
-        <div className="approval" key={a.id} style={{ marginBottom: 14 }}>
-          <span className="approval-label">Review</span>
-          <div className="txt">
-            <div className="h">Waiting for you{a.risk ? ` · ${a.risk}` : ""}</div>
-            <div className="d">
-              <b className="mono">{a.tool}</b>{" "}
-              <span className="mono mut">{a.summary}</span>
-            </div>
-            {a.tool === "network.grant" && (
-              <p className="helper" style={{ marginTop: 6 }}>
-                This run is asking for network access before it starts. Authorizing grants it
-                for the run only; the grant expires with the run.
-              </p>
-            )}
+      {pending.map(a => <ApprovalCard key={a.id} approval={a} busy={actingOn === a.id}
+        onDecide={decision => decide(a.id, decision)} />)}
+
+      {!!denied.count && (
+        <section className="decision-card panel access-summary">
+          <h3>{denied.count} tool {denied.count === 1 ? "request was" : "requests were"} denied</h3>
+          <p>{denied.tools.map(toolLabel).join(", ")}</p>
+          {denied.needsHuman && <p>This run couldn’t pause for a required approval. A supervised run can ask you before continuing.</p>}
+          <div className="acts">
+            {terminal && session && denied.needsHuman && <RepeatRun session={session} supervised />}
+            <button className="btn sm ghost" type="button" onClick={() => setSelected("Timeline")}>Review timeline ↓</button>
           </div>
-          <ApprovalActions
-            tool={a.tool}
-            busy={actingOn === a.id}
-            onDecide={(decision) => decide(a.id, decision)}
-          />
-        </div>
-      ))}
+        </section>
+      )}
+      <div className="work-tabs run-views" role="group" aria-label="Run view">
+        {(["Result", "Timeline", "Details"] as const).map(label => (
+          <button type="button" key={label} aria-pressed={tab === label} onClick={() => setSelected(label)}>
+            {label}{label === "Timeline" && <span>{events.length}</span>}
+          </button>
+        ))}
+      </div>
+      {tab === "Result" && outcome}
 
-      {terminal && outcome}
-
-      <div className="session-detail-grid">
+      <div className="run-view">
         {/* Timeline */}
-        <div className="panel pad">
+        {tab === "Timeline" && <div className="panel pad" id="run-timeline">
           <div className="sectitle" style={{ marginTop: 0 }}>
-            timeline
+            Timeline
           </div>
           {events.length === 0 ? (
             <div className="empty" aria-live="polite">
@@ -313,17 +340,17 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Cost + meta */}
-        <div className="session-detail-side">
+        {tab === "Details" && <div className="session-detail-side">
           <div className="panel pad">
             <div className="sectitle" style={{ marginTop: 0 }}>
-              cost & usage
+              Cost and usage
             </div>
             <CostRow label="Cost" value={`$${(usage?.cost_usd || 0).toFixed(4)}`} />
-            <CostRow label="Input tok" value={(usage?.input_tokens || 0).toLocaleString()} />
-            <CostRow label="Output tok" value={(usage?.output_tokens || 0).toLocaleString()} />
+            <CostRow label="Input tokens" value={(usage?.input_tokens || 0).toLocaleString()} />
+            <CostRow label="Output tokens" value={(usage?.output_tokens || 0).toLocaleString()} />
             <CostRow label="Cache read" value={(usage?.cache_read_tokens || 0).toLocaleString()} />
             <CostRow label="Model calls" value={String(usage?.requests || 0)} />
           </div>
@@ -331,9 +358,10 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
           {session && (
             <div className="panel pad">
               <div className="sectitle" style={{ marginTop: 0 }}>
-                run spec
+                Run configuration
               </div>
               <div className="chips" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <Link className="link" href={"/app/agents/" + session.agent_id}>Open agent →</Link>
                 <span className="chip">
                   autonomy <b>{session.autonomy}</b>
                 </span>
@@ -352,7 +380,7 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
           {(session?.run_spec?.capabilities?.length ?? 0) > 0 && (
             <div className="panel pad">
               <div className="sectitle" style={{ marginTop: 0 }}>
-                frozen capabilities
+                Tools at launch
               </div>
               {session!.run_spec!.capabilities!.map((b) => (
                 <div
@@ -375,7 +403,7 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
           {deliveries.length > 0 && (
             <div className="panel pad">
               <div className="sectitle" style={{ marginTop: 0 }}>
-                result deliveries
+                Result deliveries
               </div>
               {deliveries.map((d) => (
                 <div key={d.id} style={{ padding: "5px 0", borderBottom: "1px solid var(--border)" }}>
@@ -400,12 +428,8 @@ export default function SessionDetail({ params }: { params: Promise<{ id: string
               ))}
             </div>
           )}
-        </div>
+        </div>}
       </div>
-
-      {/* A live run's outcome arrives later, so it stays below the timeline
-          it is still writing. Terminal runs render it at the top instead. */}
-      {!terminal && outcome}
       </>
       )}
     </>
@@ -486,6 +510,7 @@ function TimelineItem({ ev }: { ev: EventRow }) {
         <>
           {v === "allow" ? "Allowed" : "Denied"}{" "}
           <span className="mut">({s("source")})</span>
+          {s("reason") && <span> · {s("reason")}</span>}
           {s("original_verdict") ? <span className="mut"> · was {s("original_verdict")}</span> : null}
         </>
       );

@@ -6,6 +6,7 @@ import {
   AuthMe,
   Connection,
   connectionMatchesConnector,
+  errorDetail,
   invalidateApiCache,
   isGitConnection,
   isToolConnection,
@@ -26,6 +27,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("human-readable API errors", () => {
+  it("extracts a run refusal from the control-plane response", async () => {
+    const message = "this deployment cannot enforce network grants";
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: message }, 422)));
+
+    await expect(apiPost("/triggers/example/run-now", {}).catch(errorDetail)).resolves.toBe(message);
+  });
+
+  it("preserves details from a plain-text response", async () => {
+    const message = "upstream unavailable";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(message, { status: 503 })));
+
+    await expect(apiPost("/triggers/example/run-now", {}).catch(errorDetail)).resolves.toBe(message);
+  });
 });
 
 describe("private control-plane read cache", () => {
@@ -56,6 +73,17 @@ describe("private control-plane read cache", () => {
       version: 2,
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("includes later agent pages without duplicating overlapping rows", async () => {
+    const agents = Array.from({length: 50}, (_, id) => ({id: String(id)}));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({agents}))
+      .mockResolvedValueOnce(jsonResponse({agents: [agents[49], {id: "50"}]}));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await apiGet("/agents")).toEqual({agents: [...agents, {id: "50"}]});
+    expect(fetchMock.mock.calls[0][0]).toContain("limit=50");
+    expect(fetchMock.mock.calls[1][0]).toContain("limit=50&offset=50");
   });
 
   it("invalidates read projections after a successful write", async () => {

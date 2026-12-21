@@ -13,6 +13,7 @@ import {
   isGitConnection,
   isToolConnection,
 } from "../lib/api";
+import { Bot, Plug, Wrench } from "lucide-react";
 import { LoadingRows } from "./bits";
 
 interface ResourceSnapshot {
@@ -42,6 +43,7 @@ export function ResourceOverview({
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [loadErr, setLoadErr] = useState("");
+  const [known, setKnown] = useState<boolean[]>([]);
   const [hasSnapshot, setHasSnapshot] = useState(false);
 
   const load = useCallback(async () => {
@@ -52,6 +54,7 @@ export function ResourceOverview({
       apiGetCached<{ registrations: GithubAppRegistration[] }>("/github/app", { maxAgeMs: 10_000 }),
     ]);
     const fulfilled = results.filter((result) => result.status === "fulfilled").length;
+    setKnown(previous => results.map((result, i) => result.status === "fulfilled" || !!previous[i]));
     setSnapshot((current) => ({
       agents: results[0].status === "fulfilled" ? results[0].value.agents : current.agents,
       bundles: results[1].status === "fulfilled" ? results[1].value.bundles : current.bundles,
@@ -108,33 +111,11 @@ export function ResourceOverview({
   const latestBundles = snapshot.bundles.filter(
     (bundle, index, bundles) => bundles.findIndex((candidate) => candidate.name === bundle.name) === index
   );
-  const ready = snapshot.agents.length > 0;
+  const missingWebhook = activeRegistrations.some(registration => !registration.has_webhook_secret);
   const unavailable = !loading && !hasSnapshot;
 
   return (
-    <section className="configuration-section" id="configuration" aria-labelledby="configuration-heading">
-      <div className="configuration-head">
-        <div>
-          <h2 id="configuration-heading">Resources</h2>
-          <p>
-            Reusable definitions and connections available to every run.
-          </p>
-        </div>
-        <div className={`readiness ${unavailable ? "unavailable" : ready ? "ready" : "needs-setup"}`}>
-          <span className={`signal ${unavailable ? "down" : ""}`} />
-          <span>
-            <strong>{unavailable ? "Unavailable" : ready ? "Ready" : "Setup Required"}</strong>
-            <small>
-              {unavailable
-                ? "Control plane offline"
-                : ready
-                  ? `${snapshot.agents.length} agent${snapshot.agents.length === 1 ? "" : "s"}`
-                  : "Create an agent"}
-            </small>
-          </span>
-        </div>
-      </div>
-
+    <section className="configuration-section" id="configuration" aria-label="Resource inventory">
       {err && <div className="err configuration-error">{err}</div>}
       {loadErr && <div className="note configuration-error">{loadErr}</div>}
 
@@ -157,39 +138,34 @@ export function ResourceOverview({
           <ResourceCard
             tone="agent"
             href="/app/agents"
-            eyebrow="Required"
             title="Agents"
-            count={snapshot.agents.length}
+            count={known[0] ? snapshot.agents.length : null}
             description={
-              snapshot.agents.length === 0
-                ? "Create the reusable runtime, model, instructions, workspace, and MCP configuration for a run."
-                : "Versioned definitions available to manual and automated runs."
+              "Choose the model, instructions and tools an agent uses across runs."
             }
             items={snapshot.agents.map((agent) => agent.name)}
-            action={<button className="btn sm" type="button" onClick={onCreateAgent}>{snapshot.agents.length === 0 ? "Create Agent" : "New Agent"}</button>}
-            secondary={snapshot.agents.length > 0 ? <Link className="resource-secondary" href="/app/agents">Manage</Link> : undefined}
+            action={<button className="btn sm" type="button" onClick={onCreateAgent}>New agent</button>}
+            secondary={snapshot.agents.length > 0 ? <Link className="resource-secondary" href="/app/agents">View agents</Link> : undefined}
           />
 
           <ResourceCard
             tone="integration"
             href="/app/integrations"
-            eyebrow="Optional"
             title="Integrations"
-            count={activeConnections.length}
+            count={known[2] ? activeConnections.length : null}
             description={
-              activeConnections.length === 0
-                ? "Connect GitHub when runs need private repositories, pull-request triggers, or result publishing."
-                : "Repository access and event delivery are available to eligible runs."
+              missingWebhook ? "A GitHub App is missing its webhook secret. Review event setup in Integrations."
+                : "Manage GitHub repository access, pull request events and publishing."
             }
             items={activeConnections.map((connection) => connection.display_name)}
             action={
-              activeConnections.length === 0 && activeRegistrations.length === 0
+              known[2] && known[3] && activeConnections.length === 0 && activeRegistrations.length === 0
                 ? <button className="btn sm" type="button" onClick={openGithubSetup}>Connect GitHub</button>
-                : <Link className="btn sm" href="/app/integrations">Manage</Link>
+                : <Link className="btn sm" href="/app/integrations">View integrations</Link>
             }
             secondary={
               activeRegistrations.length > 0 && activeConnections.length === 0
-                ? <Link className="resource-secondary" href="/app/integrations">Add Repositories</Link>
+                ? <Link className="resource-secondary" href="/app/integrations">Add repositories</Link>
                 : undefined
             }
           />
@@ -197,23 +173,20 @@ export function ResourceOverview({
           <ResourceCard
             tone="capability"
             href="/app/capabilities"
-            eyebrow="Optional"
-            title="MCP"
+            title="Tools & MCP"
             // Post-Phase-C the brokered tool surface lives on CONNECTIONS;
             // bundles are only the in-image sandbox servers. Counting bundles
             // alone showed "0" while Linear and Notion sat connected.
-            count={activeToolConnections.length + latestBundles.length}
+            count={known[1] && known[2] ? activeToolConnections.length + latestBundles.length : null}
             description={
-              activeToolConnections.length + latestBundles.length === 0
-                ? "Add a remote tool server when an agent needs governed access to an external service."
-                : "Governed tool servers — credentials stay in the control plane; every call crosses the permission gate."
+              "Connect external tools or manage the bundles available inside the sandbox."
             }
             items={[
               ...activeToolConnections.map((connection) => connection.display_name),
               ...latestBundles.map((bundle) => `${bundle.name}@${bundle.version}`),
             ]}
-            action={<button className="btn sm" type="button" onClick={onAddCapability}>{activeToolConnections.length + latestBundles.length === 0 ? "Add MCP Server" : "Add Another"}</button>}
-            secondary={<Link className="resource-secondary" href="/app/capabilities">Manage</Link>}
+            action={<button className="btn sm" type="button" onClick={onAddCapability}>Add server</button>}
+            secondary={<Link className="resource-secondary" href="/app/capabilities">View tools</Link>}
           />
         </div>
       )}
@@ -224,7 +197,6 @@ export function ResourceOverview({
 function ResourceCard({
   tone,
   href,
-  eyebrow,
   title,
   count,
   description,
@@ -235,15 +207,15 @@ function ResourceCard({
   tone: "integration" | "capability" | "agent";
   /** The manage surface the WHOLE card opens; inner buttons/links win. */
   href: string;
-  eyebrow: string;
   title: string;
-  count: number;
+  count: number | null;
   description: string;
   items: string[];
   action: React.ReactNode;
   secondary?: React.ReactNode;
 }) {
   const router = useRouter();
+  const Icon = tone === "agent" ? Bot : tone === "integration" ? Plug : Wrench;
   return (
     <article
       className={`resource-card resource-${tone}`}
@@ -254,9 +226,8 @@ function ResourceCard({
     >
       <div className="resource-card-content">
         <div className="resource-card-top">
-          <h3>{title}</h3>
-          <span className="resource-eyebrow">{eyebrow}</span>
-          <span className="resource-count">{count}</span>
+          <h3><Link href={href}><Icon size={18} aria-hidden />{title}</Link></h3>
+          <span className="resource-count">{count ?? "—"}</span>
         </div>
         <p>{description}</p>
         {items.length > 0 && (
@@ -273,8 +244,3 @@ function ResourceCard({
     </article>
   );
 }
-
-// The tone glyph tiles are gone (2026-08-17 monochrome pass): pictographic
-// chips — one of them gold — were the last off-system color in the chrome,
-// and the standing design rule is no iconography. The title row carries the
-// card; `tone` survives on the class for any future per-tone treatment.

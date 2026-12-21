@@ -33,6 +33,14 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+mod recipe_connection;
+#[cfg(test)]
+mod recipe_connection_tests;
+pub(crate) use recipe_connection::{
+    inherit_revision_requirements, load_requirements, pin_legacy_recipe_connection,
+    validate_recipe_connections,
+};
+
 // ─── Resolved shapes (fixed by the Phase C plan Interfaces) ─────────────────
 
 /// A binding's frozen authority source — the tagged union the design demands
@@ -201,9 +209,15 @@ async fn resolve_mcp_requirement(
     inp: &BindingInputs<'_>,
     req: &ConnectionRequirement,
 ) -> Result<ResolvedBinding, ApiError> {
-    // Explicit override wins: the caller named a connection for this slot.
-    if let Some(cid) = inp.explicit.get(&req.slot) {
-        return resolve_explicit_mcp(pool, scope, inp, req, *cid).await;
+    let explicit = inp.explicit.get(&req.slot).copied();
+    if let Some(cid) = req.organization_connection_id.or(explicit) {
+        if explicit.is_some_and(|explicit| explicit != cid) {
+            return Err(ApiError::BadRequest(format!(
+                "requirement '{}' uses a fixed organization connection",
+                req.slot
+            )));
+        }
+        return resolve_named_mcp(pool, scope, inp.invoking_user, req, cid).await;
     }
     let (conn, binding_mode) = match req.binding_mode {
         BindingMode::InvokingUser => {
@@ -255,23 +269,27 @@ async fn resolve_mcp_requirement(
     })
 }
 
-async fn resolve_explicit_mcp(
+async fn resolve_named_mcp(
     pool: &PgPool,
     scope: TenantScope,
-    inp: &BindingInputs<'_>,
+    invoking_user: Option<Uuid>,
     req: &ConnectionRequirement,
     cid: Uuid,
 ) -> Result<ResolvedBinding, ApiError> {
     // Viewer-filtered read: Bob naming Alice's personal connection resolves to
     // None here — the SAME "not found" as a truly missing id (do not leak that
     // it exists). No unfiltered read ever serves this user-supplied id.
-    let conn = fluidbox_db::get_connection_visible(pool, scope, cid, viewer_for(inp))
+    let pinned = req.organization_connection_id.is_some();
+    let viewer = invoking_user.map_or(ConnectionViewer::All, ConnectionViewer::User);
+    let conn = fluidbox_db::get_connection_visible(pool, scope, cid, viewer)
         .await?
         .ok_or_else(|| not_found_conn(&req.slot, cid))?;
     // Caller may use it: a user-owned connection is usable only by its owner.
     // (The viewer read already enforces this for a user principal; this closes
     // the operator/All-viewer case with the same non-leaking "not found".)
-    if conn.owner_type == "user" && conn.owner_user_id != inp.invoking_user {
+    if (pinned && conn.owner_type != "organization")
+        || (conn.owner_type == "user" && conn.owner_user_id != invoking_user)
+    {
         return Err(not_found_conn(&req.slot, cid));
     }
     if conn.status != "active" {
@@ -293,7 +311,7 @@ async fn resolve_explicit_mcp(
         slot_kind: "mcp",
         authority: authority_from_conn(&conn),
         resource_scope: conn.resource_selection.clone(),
-        binding_mode: "explicit",
+        binding_mode: if pinned { "organization" } else { "explicit" },
         mcp: Some(mcp),
     })
 }
@@ -877,7 +895,7 @@ mod tests {
         }
     }
 
-    fn tool(name: &str) -> ToolSnapshot {
+    pub(super) fn tool(name: &str) -> ToolSnapshot {
         ToolSnapshot {
             name: name.into(),
             description: format!("does {name}"),
@@ -1064,6 +1082,7 @@ mod tests {
             },
             required_tools: vec!["get_pr".into()],
             binding_mode: BindingMode::InvokingUser,
+            organization_connection_id: None,
         };
         // Zero personal candidates → "connect … first".
         let empty: Vec<&IntegrationConnectionRow> = vec![];
@@ -1113,7 +1132,7 @@ mod tests {
     /// A user + active membership under `scope` (its own staged idp config), by
     /// raw SQL — the FK target for a connection's `owner_user_id`. Mirrors the
     /// db-crate test seeder.
-    async fn seed_user(pool: &PgPool, scope: TenantScope, subject: &str) -> Uuid {
+    pub(super) async fn seed_user(pool: &PgPool, scope: TenantScope, subject: &str) -> Uuid {
         let cfg_id = Uuid::now_v7();
         sqlx::query(
             "insert into org_idp_configs
@@ -1184,7 +1203,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn seed_mcp_connection(
+    pub(super) async fn seed_mcp_connection(
         pool: &PgPool,
         scope: TenantScope,
         owner: ConnectionOwner,
@@ -1194,7 +1213,7 @@ mod tests {
         seed_connection(pool, scope, "mcp_http", owner, display, base_url).await
     }
 
-    async fn seed_snapshot(
+    pub(super) async fn seed_snapshot(
         pool: &PgPool,
         scope: TenantScope,
         conn: &IntegrationConnectionRow,
@@ -1214,7 +1233,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn cleanup(pool: &PgPool, tenant: Uuid) {
+    pub(super) async fn cleanup(pool: &PgPool, tenant: Uuid) {
         // Children-first (tenant FKs are NO ACTION): bindings/snapshots ahead of
         // connections; subscriptions ahead of the agents + connections they
         // reference; memberships/users ahead of the idp config, then the org.
@@ -1224,6 +1243,7 @@ mod tests {
             "delete from trigger_subscriptions where tenant_id = $1",
             "delete from integration_connections where tenant_id = $1",
             "delete from agents where tenant_id = $1",
+            "delete from policies where tenant_id = $1",
             "delete from org_memberships where tenant_id = $1",
             "delete from users where tenant_id = $1",
             "delete from org_idp_configs where tenant_id = $1",
@@ -1233,7 +1253,12 @@ mod tests {
         }
     }
 
-    fn req(slot: &str, url: &str, tools: &[&str], mode: BindingMode) -> ConnectionRequirement {
+    pub(super) fn req(
+        slot: &str,
+        url: &str,
+        tools: &[&str],
+        mode: BindingMode,
+    ) -> ConnectionRequirement {
         ConnectionRequirement {
             slot: slot.into(),
             connector: ConnectorSelector {
@@ -1242,10 +1267,11 @@ mod tests {
             },
             required_tools: tools.iter().map(|s| s.to_string()).collect(),
             binding_mode: mode,
+            organization_connection_id: None,
         }
     }
 
-    fn inputs<'a>(
+    pub(super) fn inputs<'a>(
         requirements: &'a [ConnectionRequirement],
         trust_tier: TrustTier,
         principal_kind: &'a str,
@@ -1797,82 +1823,6 @@ mod tests {
         // (4) A non-git provider (mcp_http) → refused (must be github|github_app).
         let msg = wrong_provider.expect_err("mcp_http must fail").to_string();
         assert!(msg.contains("does not supply git workspaces"), "got: {msg}");
-    }
-
-    #[tokio::test]
-    async fn organization_mode_mcp_resolves_org_not_personal() {
-        let Ok(url) = std::env::var("DATABASE_URL") else {
-            eprintln!("skipping: DATABASE_URL not set");
-            return;
-        };
-        let pool = connect(&url, None).await.expect("connect");
-        let org = identity::create_org(&pool, &format!("t-{}", Uuid::now_v7().simple()), None)
-            .await
-            .unwrap();
-        let scope = TenantScope::assume(org.id);
-        let uid = seed_user(&pool, scope, "member@test.dev").await;
-        let base = "https://mcp.example.test";
-        let org_conn = seed_connection(
-            &pool,
-            scope,
-            "mcp_http",
-            ConnectionOwner::Organization,
-            "Org shared",
-            base,
-        )
-        .await;
-        seed_snapshot(
-            &pool,
-            scope,
-            &org_conn,
-            org_conn.authorization_generation,
-            &[tool("get_pull_request")],
-        )
-        .await;
-        // A personal connection matching the SAME connector must NOT be an
-        // organization-mode candidate — else this would go ambiguous, not resolve.
-        let personal = seed_connection(
-            &pool,
-            scope,
-            "mcp_http",
-            ConnectionOwner::User(uid),
-            "My personal",
-            base,
-        )
-        .await;
-        seed_snapshot(
-            &pool,
-            scope,
-            &personal,
-            personal.authorization_generation,
-            &[tool("get_pull_request")],
-        )
-        .await;
-        let reqs = vec![req(
-            "github",
-            "https://mcp.example.test/mcp",
-            &["get_pull_request"],
-            BindingMode::Organization,
-        )];
-        let explicit = HashMap::new();
-        let inp = inputs(&reqs, TrustTier::Trusted, "user", Some(uid), &explicit);
-
-        let resolved = resolve_bindings(&pool, scope, &inp).await;
-        cleanup(&pool, org.id).await;
-
-        let b = resolved.expect("org resolves");
-        assert_eq!(b.len(), 1);
-        assert_eq!(b[0].binding_mode, "organization");
-        match &b[0].authority {
-            ResolvedAuthority::Connection { id, owner_type, .. } => {
-                assert_eq!(
-                    *id, org_conn.id,
-                    "resolved the org connection, not personal"
-                );
-                assert_eq!(owner_type, "organization");
-            }
-            other => panic!("expected connection authority, got {other:?}"),
-        }
     }
 
     #[tokio::test]

@@ -14,14 +14,11 @@ import {
   GithubAppRegistration,
   ingressPath,
   isGitConnection,
-  OwnerChoice,
-  ownerOptions,
 } from "../../lib/api";
 import { openVia } from "../../lib/github-flows";
 import { useAuthMe } from "../../lib/useAuthMe";
-import { GitHubMark, LoadingRows, ModalShell, OwnerTag, PageHead } from "../../components/bits";
-import { OwnerPicker } from "../../components/OwnerPicker";
-import type { AuthMe } from "../../lib/api";
+import { GitHubMark, LoadingRows, OwnerTag, PageHead } from "../../components/bits";
+import { NewConnection } from "./NewConnection";
 import { ConfirmAction } from "../../components/ConfirmAction";
 
 export default function Integrations() {
@@ -121,7 +118,7 @@ export default function Integrations() {
   const pageHead = (
     <PageHead
       title="Integrations"
-      sub="Platforms your agents work on. A connection powers workspace checkouts (repo, branch, commit), pull-request triggers, and publishing results back."
+      sub="Connect repositories for code access, pull request events and publishing."
     />
   );
 
@@ -142,7 +139,7 @@ export default function Integrations() {
         <div className="panel launch-empty">
           <div>
             <h3>Integrations are unavailable.</h3>
-            <p>A failed read is not treated as an unconfigured GitHub account.</p>
+            <p>Check your connection and try again.</p>
           </div>
           <div className="empty-actions">
             <button
@@ -169,7 +166,9 @@ export default function Integrations() {
       {note && <div className="note" style={{ marginBottom: 10 }}>{note}</div>}
       {loadErr && <div className="note" style={{ marginBottom: 10 }}>{loadErr}</div>}
 
-      {/* ── GitHub App: the seamless path ─────────────────────────────── */}
+      {activeRegs.some(r => !r.has_webhook_secret) && (
+        <div className="note" role="status">Pull request events are disabled for apps missing a webhook secret. Create a new GitHub App to configure event delivery.</div>
+      )}
       {visibleRegs.length === 0 ? (
         <div className="feature-card">
           <div className="fi">
@@ -207,7 +206,7 @@ export default function Integrations() {
               {visibleRegs.map((r) => (
                 <div
                   key={r.id}
-                  className="row"
+                  className="row integration-row"
                   style={{ gridTemplateColumns: "36px 1fr auto auto", alignItems: "center" }}
                 >
                   <span className="store-icon" style={{ width: 28, height: 28, borderRadius: 7 }}>
@@ -229,13 +228,13 @@ export default function Integrations() {
                     {r.status === "active" && (
                       <span className="faint mono" style={{ display: "block", fontSize: 11.5, marginTop: 2 }}>
                         webhook → {appIngressPath(r)}
-                        {!r.has_webhook_secret && " · events disabled (no webhook secret — recreate the app)"}
+                        {r.has_webhook_secret ? " · secret configured" : " · missing secret"}
                       </span>
                     )}
                   </span>
                   {r.status === "active" ? (
-                    <span className="badge ok">
-                      active
+                    <span className={r.has_webhook_secret ? "badge ok" : "badge warn"}>
+                      {r.has_webhook_secret ? "App active" : "Events disabled"}
                     </span>
                   ) : (
                     <span className="badge warn">{r.status}</span>
@@ -263,7 +262,7 @@ export default function Integrations() {
               ))}
             </div>
           </div>
-          <div className="spread" style={{ marginBottom: 20 }}>
+          <div className="spread integration-footer" style={{ marginBottom: 20 }}>
             <span className="helper">
               Private apps install only on the account that owns them — create one app per
               account or organization. Webhook delivery needs a public FLUIDBOX_PUBLIC_URL.
@@ -302,7 +301,7 @@ export default function Integrations() {
             {gitConnections.map((c) => (
               <div
                 key={c.id}
-                className="row"
+                className="row integration-row"
                 style={{ gridTemplateColumns: "90px 1fr auto auto", alignItems: "center" }}
               >
                 <span className="mono" style={{ fontSize: 12, color: "var(--accent)" }}>
@@ -324,7 +323,7 @@ export default function Integrations() {
                     <span className="faint mono" style={{ display: "block", fontSize: 11.5, marginTop: 2 }}>
                       {ingressPath(c)
                         ? `webhook → ${ingressPath(c)}${c.metadata?.installation_id ? ` · installation ${c.metadata.installation_id}` : ""}`
-                        : `installation ${c.metadata!.installation_id} · events via the app webhook`}
+                        : `installation ${c.metadata!.installation_id}`}
                     </span>
                   )}
                 </span>
@@ -362,13 +361,11 @@ export default function Integrations() {
         )}
       </div>
 
-      <div className="spread" style={{ marginTop: 10 }}>
+      <div className="spread integration-footer" style={{ marginTop: 10 }}>
         <span className="helper">
-          A connection is the widest authority fluidbox may exercise — runs use a narrower
-          slice, and the credential never enters a sandbox. To give agents GitHub{" "}
-          <i>tools</i> inside a run (issues, PRs via MCP), install GitHub from the{" "}
+          For GitHub tools inside a run, connect GitHub in{" "}
           <Link href="/app/capabilities" className="link">
-            Capabilities store
+            Tools &amp; MCP
           </Link>
           .
         </span>
@@ -388,175 +385,5 @@ export default function Integrations() {
         />
       )}
     </>
-  );
-}
-
-/** Manual credential entry — the fallback path. The seamless GitHub App
- *  flow above replaces this for the common case. */
-function NewConnection({
-  me,
-  onClose,
-  onCreated,
-}: {
-  me: AuthMe | null;
-  onClose: () => void;
-  onCreated: () => void;
-}) {
-  const [flavor, setFlavor] = useState<"github" | "github_app">("github");
-  const [token, setToken] = useState("");
-  const [appId, setAppId] = useState("");
-  const [installationId, setInstallationId] = useState("");
-  const [privateKey, setPrivateKey] = useState("");
-  const [webhookSecret, setWebhookSecret] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [ownerChoice, setOwnerChoice] = useState<OwnerChoice | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-
-  // A PAT may be personal or organization; a github_app is organization custody
-  // by construction (the server refuses personal for it).
-  const allowPersonal = flavor === "github";
-  const owner = ownerChoice ?? ownerOptions(me, allowPersonal).default;
-  const dirty =
-    flavor !== "github" ||
-    token.length > 0 ||
-    appId.length > 0 ||
-    installationId.length > 0 ||
-    privateKey.length > 0 ||
-    webhookSecret.length > 0 ||
-    displayName.length > 0 ||
-    ownerChoice !== null;
-
-  const submit = async () => {
-    setErr("");
-    if (flavor === "github" && !token.trim()) {
-      setErr("A token is required.");
-      return;
-    }
-    if (
-      flavor === "github_app" &&
-      (!appId.trim() || !installationId.trim() || !privateKey.trim() || !webhookSecret.trim())
-    ) {
-      setErr("App id, installation id, private key, and webhook secret are all required.");
-      return;
-    }
-    setBusy(true);
-    try {
-      await apiPost(
-        "/connections",
-        flavor === "github"
-          ? {
-              provider: "github",
-              token: token.trim(),
-              display_name: displayName.trim() || null,
-              owner,
-            }
-          : {
-              provider: "github_app",
-              app_id: appId.trim(),
-              installation_id: installationId.trim(),
-              private_key: privateKey,
-              webhook_secret: webhookSecret.trim(),
-              display_name: displayName.trim() || null,
-              owner: "organization",
-            }
-      );
-      onCreated();
-    } catch (e) {
-      setErr(String(e));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <ModalShell
-      title="Add GitHub credentials manually"
-      sub="Advanced fallback — Set up GitHub App above creates and custodies all of this automatically."
-      onClose={onClose}
-      dirty={dirty}
-    >
-      <label className="field">
-        <span className="lab">Connection flavor</span>
-        <select
-          className="inp"
-          value={flavor}
-          onChange={(e) => setFlavor(e.target.value as "github" | "github_app")}
-        >
-          <option value="github">Personal access token — fetch repositories only</option>
-          <option value="github_app">GitHub App installation — receives PR events, publishes reviews</option>
-        </select>
-      </label>
-      <OwnerPicker me={me} value={owner} onChange={setOwnerChoice} allowPersonal={allowPersonal} />
-      {flavor === "github" ? (
-        <>
-          <p className="helper" style={{ marginTop: 0 }}>
-            Paste a fine-grained personal access token scoped to the repositories agents may work
-            in (Contents: read is enough for checkouts). It is validated against GitHub, sealed at
-            rest, and only ever used by the control plane — never by a sandbox.
-          </p>
-          <label className="field">
-            <span className="lab">Personal access token</span>
-            <input
-              className="inp mono"
-              type="password"
-              placeholder="github_pat_…"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-          </label>
-        </>
-      ) : (
-        <>
-          <p className="helper" style={{ marginTop: 0 }}>
-            Paste the identity of an app you registered yourself. The private key and webhook
-            secret are validated, sealed at rest, and never leave the control plane. After
-            connecting, point the app&apos;s webhook at the ingress URL shown on the connection.
-          </p>
-          <label className="field">
-            <span className="lab">App ID</span>
-            <input className="inp mono" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="1234567" />
-          </label>
-          <label className="field">
-            <span className="lab">Installation ID</span>
-            <input
-              className="inp mono"
-              value={installationId}
-              onChange={(e) => setInstallationId(e.target.value)}
-              placeholder="87654321"
-            />
-          </label>
-          <label className="field">
-            <span className="lab">Private key (PEM, downloaded from the app settings)</span>
-            <textarea
-              className="inp mono"
-              rows={4}
-              value={privateKey}
-              onChange={(e) => setPrivateKey(e.target.value)}
-              placeholder="-----BEGIN RSA PRIVATE KEY-----"
-            />
-          </label>
-          <label className="field">
-            <span className="lab">Webhook secret (the one set on the app&apos;s webhook)</span>
-            <input
-              className="inp mono"
-              type="password"
-              value={webhookSecret}
-              onChange={(e) => setWebhookSecret(e.target.value)}
-            />
-          </label>
-        </>
-      )}
-      <label className="field">
-        <span className="lab">Display name (optional)</span>
-        <input className="inp" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-      </label>
-      {err && <div className="err">{err}</div>}
-      <div className="spread" style={{ marginTop: 16 }}>
-        <span className="helper">Credentials are verified before they are stored.</span>
-        <button className="btn primary" onClick={submit} disabled={busy}>
-          {busy ? "Verifying…" : "Connect"}
-        </button>
-      </div>
-    </ModalShell>
   );
 }

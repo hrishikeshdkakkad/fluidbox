@@ -511,7 +511,7 @@ pub struct ConnectorSelector {
     pub slug: Option<String>,
 }
 
-/// What an agent revision declares it needs, per slot — *what*, never *whose*
+/// What an agent revision declares it needs per slot
 /// (design §"Agent connection requirement", invariants 4–6). `required_tools`
 /// is a contract (`satisfaction: all`, fail closed): every entry must exist in
 /// the bound connection's snapshot at run creation, and the effective run
@@ -525,6 +525,10 @@ pub struct ConnectionRequirement {
     pub connector: ConnectorSelector,
     pub required_tools: Vec<String>,
     pub binding_mode: BindingMode,
+    /// For organization mode, require this specific connection. The URL and
+    /// tool snapshot are still verified when the binding is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_connection_id: Option<Uuid>,
 }
 
 /// Validate a revision's declared requirements before they are stored. Reuses
@@ -540,6 +544,13 @@ pub fn validate_requirements(reqs: &[ConnectionRequirement]) -> Result<(), Strin
     }
     let mut seen_slots = std::collections::BTreeSet::new();
     for req in reqs {
+        if req.organization_connection_id.is_some() && req.binding_mode != BindingMode::Organization
+        {
+            return Err(format!(
+                "requirement slot '{}': organization_connection_id requires organization binding mode",
+                req.slot
+            ));
+        }
         if !valid_server_alias(&req.slot) {
             return Err(format!(
                 "requirement slot '{}' must be 1-64 chars of [a-z0-9-] (it prefixes mcp__<slot>__<tool>)",
@@ -957,6 +968,7 @@ mod tests {
             },
             required_tools: vec!["get_pull_request".into(), "create_review".into()],
             binding_mode: BindingMode::InvokingUser,
+            organization_connection_id: None,
         }
     }
 

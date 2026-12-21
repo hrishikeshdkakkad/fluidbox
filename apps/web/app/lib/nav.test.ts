@@ -6,13 +6,14 @@ describe("sectionFor — every dashboard route resolves to exactly one section",
     ["/app", "overview"],
     ["/app/activity", "activity"],
     ["/app/sessions/019ff5d7-fa7e-7310-95b9-93a7a865e211", "activity"],
-    ["/app/automations", "activity"],
-    ["/app/automations/abc123", "activity"],
+    ["/app/automations", "automations"],
+    ["/app/automations/abc123", "automations"],
     ["/app/resources", "resources"],
-    ["/app/agents", "resources"],
-    ["/app/agents/new", "resources"],
-    ["/app/capabilities", "resources"],
-    ["/app/integrations", "resources"],
+    ["/app/agents", "agents"],
+    ["/app/agents/new", "agents"],
+    ["/app/capabilities", "capabilities"],
+    ["/app/integrations", "integrations"],
+    ["/app/approvals", "approvals"],
     ["/app/governance", "governance"],
     ["/app/governance/default", "governance"],
     ["/app/recipes", "recipes"],
@@ -41,6 +42,8 @@ describe("crumbsFor — every deep page can walk back to a real route", () => {
     for (const p of [
       "/app",
       "/app/activity",
+      "/app/approvals",
+      "/app/automations",
       "/app/resources",
       "/app/governance",
       "/app/recipes",
@@ -51,27 +54,30 @@ describe("crumbsFor — every deep page can walk back to a real route", () => {
   });
 
   it("puts the owning section first and the current page last", () => {
-    expect(crumbsFor("/app/agents")).toEqual([
-      { label: "resources", href: "/app/resources" },
-      { label: "agents" },
-    ]);
+    expect(crumbsFor("/app/agents")).toEqual([]);
     expect(crumbsFor("/app/capabilities")).toEqual([
-      { label: "resources", href: "/app/resources" },
-      { label: "mcp" },
+      { label: "Resources", href: "/app/resources" },
+      { label: "Tools & MCP" },
     ]);
   });
 
-  it("walks three levels when the route is three deep", () => {
+  it("links a schedule back to Automations", () => {
+    expect(crumbsFor("/app/automations/abc", { leaf: "nightly" })).toEqual([
+      { label: "Automations", href: "/app/automations" },
+      { label: "nightly" },
+    ]);
+  });
+
+  it("keeps agent creation under Agents", () => {
     expect(crumbsFor("/app/agents/new")).toEqual([
-      { label: "resources", href: "/app/resources" },
-      { label: "agents", href: "/app/agents" },
-      { label: "new agent" },
+      { label: "Agents", href: "/app/agents" },
+      { label: "New agent" },
     ]);
   });
 
   it("labels a dynamic leaf with the value it was given, not the raw id", () => {
     const trail = crumbsFor("/app/sessions/019ff5d7-fa7e-7310", { leaf: "019ff5d7" });
-    expect(trail[0]).toEqual({ label: "activity", href: "/app/activity" });
+    expect(trail[0]).toEqual({ label: "Runs", href: "/app/activity" });
     expect(trail.at(-1)).toEqual({ label: "019ff5d7" });
   });
 

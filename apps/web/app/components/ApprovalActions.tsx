@@ -33,7 +33,7 @@ export function ApprovalActions({
         disabled={busy}
         onClick={() => onDecide("approved_once")}
       >
-        {perRun ? "Authorize" : "Approve once"}
+        {perRun ? "Authorize for this run" : "Allow once"}
       </button>
       {!perRun && (
         <button
@@ -42,7 +42,7 @@ export function ApprovalActions({
           disabled={busy}
           onClick={() => onDecide("approved_session")}
         >
-          Whole session
+          Allow matching calls this run
         </button>
       )}
       <button

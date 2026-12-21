@@ -800,6 +800,7 @@ async fn run() -> anyhow::Result<()> {
     // there). On Kubernetes the sandbox plane is exclusively the :8788
     // listener: route absence is stronger than bearer auth, and a chart
     // Ingress routing '/' must never expose /internal to the internet (M8).
+    let public = public.layer(axum::middleware::map_response(error::json_rejection));
     let mut public_root = Router::new().nest("/v1", public);
     if !is_k8s {
         public_root = public_root.nest("/internal", internal.clone());

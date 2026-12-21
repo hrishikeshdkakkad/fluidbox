@@ -9,6 +9,7 @@ import {
   listFromText,
   paramsForSubmit,
   recipeReady,
+  setRecipeParam,
   triggerLabel,
   type RecipeCard,
   type RecipeParamSpec,
@@ -34,6 +35,19 @@ const conn = (over: Partial<Connection>): Connection =>
     display_name: "gh",
     ...over,
   }) as Connection;
+
+it("drops prior tool choices only when their associated connection changes", () => {
+  const specs = [
+    spec({ name: "tickets", widget: { kind: "connection", provider: null, mcp: true } }),
+    spec({ name: "tools", title: "ticket tools", required: true, widget: { kind: "connection_tools", connection_param: "tickets" } }),
+    spec({ name: "otherTools", widget: { kind: "connection_tools", connection_param: "other" } }),
+  ];
+  const previous = { tickets: "a", tools: ["fetch"], otherTools: ["list"] };
+  expect(setRecipeParam(specs, previous, "tickets", "a")).toBe(previous);
+  const next = setRecipeParam(specs, previous, "tickets", "b");
+  expect(next).toEqual({ tickets: "b", otherTools: ["list"] });
+  expect(blockingIssue("Deployment", specs, next)).toBe("Pick the ticket tools");
+});
 
 describe("initialParams", () => {
   it("prefills only declared defaults", () => {

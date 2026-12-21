@@ -29,7 +29,7 @@ export const GROUPS: TagGroup[] = [
             "method": "GET",
             "path": "/v1/sessions",
             "summary": "List runs",
-            "description": "",
+            "description": "With `compact=true`, returns summary rows for run history. An\nunchanged page returns only `unchanged: true` and its `version`.\n",
             "security": [
               "adminToken"
             ],
@@ -223,7 +223,7 @@ export const GROUPS: TagGroup[] = [
             "method": "POST",
             "path": "/v1/agents/{id}/revisions",
             "summary": "Append a revision",
-            "description": "The only way to change an agent. Omitted fields inherit from the latest\nrevision; an explicit empty array clears a list (this is how you drop\nevery capability pin, and how a bundle upgrade lands — re-resolving\n`\"name\"` pins the newest version as of now).\n\nIn-flight runs are unaffected: they are governed by the snapshot they\nfroze at creation.\n",
+            "description": "The only way to change an agent. Omitted fields inherit from the latest\nrevision; an explicit empty array clears a list (this is how you drop\nevery capability pin, and how a bundle upgrade lands — re-resolving\n`\"name\"` pins the newest version as of now).\n\nIn-flight runs are unaffected: they are governed by the snapshot they\nfroze at creation.\nA stale `base_rev` returns a conflict.\n",
             "security": [
               "adminToken"
             ],

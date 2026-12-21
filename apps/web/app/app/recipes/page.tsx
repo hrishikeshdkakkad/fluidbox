@@ -10,7 +10,7 @@
 // ready signal only shapes emphasis — the deploy wizard revalidates on the
 // server either way.
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
@@ -43,7 +43,7 @@ function Recipes() {
 
   const [cards, setCards] = useState<RecipeCard[] | null>(null);
   const [instances, setInstances] = useState<RecipeInstanceListEntry[] | null>(null);
-  const [connections, setConnections] = useState<Connection[]>([]);
+  const [connections, setConnections] = useState<Connection[] | null>(null);
   const [loadErr, setLoadErr] = useState("");
   const [query, setQuery] = useState("");
 
@@ -56,18 +56,14 @@ function Recipes() {
     if (recipes.status === "fulfilled") {
       setCards(recipes.value.recipes);
       setLoadErr("");
-    } else if (cards === null) {
+    } else {
       setLoadErr(String(recipes.reason?.message ?? recipes.reason));
     }
     if (insts.status === "fulfilled") setInstances(insts.value.instances);
     if (conns.status === "fulfilled") setConnections(conns.value.connections ?? []);
     // Keep the last good snapshot on partial failure — the app-wide pattern.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useSmartPolling(load, 8000);
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const setTab = (t: Tab) =>
     router.replace(t === "catalog" ? "/app/recipes" : "/app/recipes?tab=deployments");
@@ -78,7 +74,7 @@ function Recipes() {
     <>
       <PageHead
         title="Recipes"
-        sub="Opinionated, versioned templates that deploy governed agent workloads in a few clicks."
+        sub="Start from a template, check required connections and review the plan before deploying."
       />
       <div className="tabs" role="tablist">
         <button
@@ -128,7 +124,7 @@ function Catalog({
   setQuery,
 }: {
   cards: RecipeCard[] | null;
-  connections: Connection[];
+  connections: Connection[] | null;
   query: string;
   setQuery: (q: string) => void;
 }) {
@@ -137,16 +133,16 @@ function Catalog({
   const groups = groupByCategory(visible);
   return (
     <>
-      <div className="search recipe-search">
+      <label className="workspace-search recipe-search">
         <Search size={14} aria-hidden />
         <input
-          className="inp"
-          placeholder="Search recipes — try “review”, “compliance”, or an integration"
+          type="search"
+          placeholder="Search by recipe or integration"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search recipes"
         />
-      </div>
+      </label>
       {visible.length === 0 ? (
         <div className="empty">No recipes match “{query}”.</div>
       ) : (
@@ -158,7 +154,7 @@ function Catalog({
                 <RecipeCardView
                   key={card.slug}
                   card={card}
-                  ready={recipeReady(card.facets, connections)}
+                  ready={connections && recipeReady(card.facets, connections)}
                 />
               ))}
             </div>
@@ -181,7 +177,7 @@ function categoryLabel(c: string): string {
   return known[c] ?? c;
 }
 
-function RecipeCardView({ card, ready }: { card: RecipeCard; ready: boolean }) {
+function RecipeCardView({ card, ready }: { card: RecipeCard; ready: boolean | null }) {
   const f = card.facets;
   return (
     <Link href={`/app/recipes/${card.slug}`} className="recipe-card" prefetch={false}>
@@ -211,11 +207,10 @@ function RecipeCardView({ card, ready }: { card: RecipeCard; ready: boolean }) {
         <span className="helper">
           ≤ ${f.cost_ceiling_usd.toFixed(2)} per run{f.multi_agent ? " (all agents)" : ""}
         </span>
-        {ready ? (
-          <span className="badge ok">Ready to deploy</span>
-        ) : f.connectors.some((c) => c.required) ? (
-          <span className="badge warn">Needs a connection</span>
-        ) : null}
+        {!f.connectors.some(c => c.required) ? <span className="badge">No connection required</span>
+          : ready === null ? <span className="badge">Connection status unknown</span>
+          : ready ? <span className="badge ok">Connections available</span>
+          : <span className="badge warn">Needs a connection</span>}
       </div>
     </Link>
   );

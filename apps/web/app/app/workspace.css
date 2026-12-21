@@ -1,0 +1,296 @@
+/* Shared surfaces for starting, inspecting and repeating agent work. */
+.shell .work-home { margin: 0 auto; max-width: 1040px; }
+.shell .work-home .dashboard-header { margin-bottom: 22px; }
+.shell .work-home .page-actions .btn { border-color: var(--ds-gray-alpha-400); box-shadow: var(--panel-shadow); }
+.shell .agent-mark { flex: none; }
+.shell .task-box, .shell .work-welcome, .shell .resume-task {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--ds-gray-alpha-400);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--box-shadow);
+}
+.shell .task-box { transition: border-color .15s, box-shadow .15s; }
+.shell .task-box:focus-within { border-color: var(--ds-gray-500); box-shadow: 0 0 0 3px var(--interactive-subtle); }
+.shell .task-entry { position: relative; display: flex; overflow: hidden; }
+.shell .workspace-drawing {
+  position: absolute; color: var(--art-wire); height: 140px; width: 42%; top: -5px; right: 0;
+  mask-image: linear-gradient(to right, transparent, black 22%, black 88%, transparent);
+  pointer-events: none;
+}
+.shell .task-entry textarea {
+  width: 100%; border: none; background: transparent; resize: vertical; position: relative;
+  min-height: 128px; max-height: 48dvh; padding: 22px 23px; color: var(--ink);
+  font: 400 16px/1.55 var(--font-sans); letter-spacing: -.015em;
+}
+.shell .task-entry textarea:placeholder-shown { padding-right: 40%; resize: none; }
+.shell .task-entry textarea::placeholder { color: var(--ink-3); opacity: 1; }
+.shell .task-entry textarea:focus-visible { outline: none; }
+.shell .task-controls {
+  display: flex; align-items: center; padding: 12px 15px; gap: 6px; position: relative;
+  border-top: 1px solid var(--border); background: var(--interactive-subtle);
+}
+.shell .task-choice, .shell .task-icon {
+  display: inline-flex; align-items: center; gap: 8px; justify-content: center;
+  padding: 0 9px; height: 34px; border-radius: var(--radius);
+  color: var(--ink-2); font: 500 13px var(--font-sans); cursor: pointer;
+}
+.shell .task-choice { position: relative; min-width: 0; }
+.shell .task-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .task-choice svg { flex-shrink: 0; }
+.shell .task-choice select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.shell .task-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.shell .task-mode { flex: none; }
+.shell .task-agent { border: 1px solid var(--border); background: var(--surface); padding-left: 6px; max-width: 42%; }
+.shell .task-icon { color: var(--ink-3); width: 34px; flex: none; padding: 0; }
+.shell .task-icon:hover, .shell .task-choice:hover, .shell .task-icon[aria-expanded="true"] {
+  background: var(--interactive-hover); color: var(--ink);
+}
+.shell .task-spacer { flex: 1; }
+.shell .task-start.btn { min-height: 34px; padding: 6px 13px; font-weight: 600; margin-left: 4px; }
+.shell .task-start.btn:disabled { opacity: .7; cursor: not-allowed; }
+.shell .task-start.btn:disabled:hover { background: var(--primary-bg); }
+.shell .task-start.btn:not(:disabled) { background: var(--art-block); color: var(--art-edge); }
+.shell .task-start.btn:not(:disabled):hover { background: var(--art-top); }
+.shell .task-options { border-top: 1px solid var(--border); padding: 10px 18px 16px; }
+.shell .options-title, .shell .task-history, .shell .resume-task {
+  display: flex; align-items: center; justify-content: space-between; font-size: 13px; gap: 10px;
+}
+.shell .resume-task { padding: 24px; flex-wrap: wrap; }
+.shell .resume-task strong { margin-right: auto; }
+.shell .task-options .quick-spec { padding: 0; background: none; border: none; margin: 4px 0 14px; }
+.shell .task-history { width: 100%; padding: 8px 0; cursor: pointer; text-align: left; }
+.shell .task-history span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .task-history:hover { color: var(--accent); }
+.shell .task-history small { flex: none; color: var(--ink-3); }
+.shell .task-message { font-size: 13px; margin: 10px 0; color: var(--amber); overflow-wrap: anywhere; }
+.shell .task-message.err { color: var(--red); }
+.shell .task-launcher .note { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.shell .modal .task-entry textarea { padding-right: 18px; min-height: 100px; }
+.shell .modal .task-controls { gap: 3px; padding: 10px; }
+.shell .work-welcome { padding: 28px; }
+.shell .work-welcome h2 { font-size: 19px; letter-spacing: -.02em; font-weight: 600; }
+.shell .work-welcome p { font-size: 14px; color: var(--ink-3); max-width: 52%; margin: 6px 0 18px; }
+.shell .work-welcome .workspace-drawing { top: 10%; height: 80%; }
+
+.shell .work-tabs, .shell .home-agents header {
+  display: flex; gap: 26px; align-items: center; border-bottom: 1px solid var(--border); margin-top: 32px;
+}
+.shell .work-tabs button {
+  display: inline-flex; align-items: center; position: relative; gap: 8px; padding: 13px 0;
+  font: 500 14px/1.5 var(--font-sans); color: var(--ink-3); cursor: pointer; white-space: nowrap;
+}
+.shell .work-tabs button[aria-pressed="true"] { color: var(--ink); }
+.shell .work-tabs button:hover { color: var(--ink); }
+.shell .work-tabs button[aria-pressed="true"]::after {
+  content: ""; position: absolute; bottom: -1px; left: 0; right: 0; height: 2px; background: var(--ink);
+}
+.shell .work-tabs button span {
+  font: 500 11px/18px var(--font-sans); padding: 0 6px; border-radius: var(--radius);
+  color: var(--ink-3); background: var(--interactive-hover);
+}
+.shell .work-tabs > a, .shell .home-agents header a {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3);
+  text-decoration: none; font: 500 13px var(--font-sans); white-space: nowrap;
+}
+.shell .work-tabs > a:hover, .shell .home-agents header a:hover, .shell .work-meta a:hover { color: var(--ink); }
+.shell .work-entry, .shell .agenda-entry { border-bottom: 1px solid var(--border); }
+.shell .work-row {
+  display: grid; grid-template-columns: 32px minmax(0,1fr) 110px 76px 34px; align-items: center;
+  gap: 14px; padding: 18px 0;
+}
+.shell .work-symbol { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--raised); color: var(--ink-3); }
+.shell .work-symbol.completed { background: var(--green-tint); color: var(--green); }
+.shell .work-symbol.attention { background: var(--amber-tint); color: var(--amber); }
+.shell .work-symbol.failed { background: var(--red-tint); color: var(--red); }
+.shell .work-symbol.live { background: var(--accent-tint); color: var(--accent); }
+.shell .work-title, .shell .agent-tile strong, .shell .agenda-entry strong {
+  display: block; color: var(--ink); font: 500 14px/1.5 var(--font-sans); text-decoration: none;
+  letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.shell .work-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.shell .work-copy { min-width: 0; }
+.shell .work-meta, .shell .work-meta a {
+  display: flex; align-items: center; gap: 14px; font: 400 12px/1.5 var(--font-sans); color: var(--ink-3); text-decoration: none;
+}
+.shell .work-meta { margin-top: 5px; flex-wrap: wrap; row-gap: 4px; }
+.shell .work-meta a { gap: 6px; overflow-wrap: anywhere; }
+.shell .work-meta > span:not(.mono)::first-letter, .shell .work-state::first-letter { text-transform: uppercase; }
+.shell .work-state { font-size: 12px; color: var(--ink-2); text-align: right; font-weight: 500; }
+.shell .work-state.attention { color: var(--amber); }
+.shell .work-state.failed { color: var(--red); }
+.shell .work-state.completed { color: var(--green); }
+.shell .work-row time, .shell .agenda-entry time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-3); text-align: right; }
+.shell .work-row button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.shell .work-preview { padding: 0 48px 20px; font-size: 14px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere; }
+.shell .work-preview p { margin-bottom: 12px; white-space: pre-wrap; }
+.shell .work-result { background: var(--raised); padding: 16px; border-radius: var(--radius); max-height: 240px; overflow: auto; }
+.shell .work-links { display: flex; gap: 8px; }
+.shell .agenda-entry { display: flex; gap: 14px; align-items: center; padding: 20px 4px; text-decoration: none; color: var(--ink-2); }
+.shell .agenda-entry > span { flex: 1; min-width: 0; }
+.shell .agenda-entry small, .shell .agent-tile small { display: block; color: var(--ink-3); margin-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.shell .feed-empty { padding: 36px 0; font-size: 14px; color: var(--ink-3); border-bottom: 1px solid var(--border); }
+.shell .home-agents header { border: 0; margin-bottom: 16px; }
+.shell .home-agents h2 { font-size: 16px; font-weight: 600; letter-spacing: -.025em; }
+.shell .agent-tiles { display: grid; gap: 14px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.shell .agent-tile {
+  display: flex; gap: 12px; padding: 16px; color: var(--ink-3); background: var(--surface);
+  border-radius: var(--radius-lg); border: 1px solid var(--border); align-items: center; text-decoration: none;
+}
+.shell .agent-tile.add-agent { justify-content: center; border-style: dashed; background: none; cursor: pointer; font-size: 13px; }
+.shell .agent-tile:hover { color: var(--ink); border-color: var(--border-strong); }
+.shell .agent-tile span { min-width: 0; flex: 1; }
+.shell .agent-tile small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 1280px) {
+  .shell .agent-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 900px) {
+  .shell .task-choice, .shell .task-icon, .shell .task-start.btn { min-height: 42px; }
+  .shell .task-icon { width: 40px; }
+  .shell .work-row { grid-template-columns: 32px minmax(0,1fr) 102px 66px 40px; gap: 9px; }
+}
+@media (max-width: 640px) {
+  .shell .work-home .dashboard-header { gap: 14px; }
+  .shell .task-entry textarea { padding: 16px; min-height: 116px; }
+  .shell .task-entry textarea:placeholder-shown { padding-right: 34%; text-wrap: balance; }
+  .shell .workspace-drawing { width: 48%; right: -8%; top: 0; height: 120px; }
+  .shell .task-controls, .shell .modal .task-controls { flex-wrap: wrap; gap: 4px; padding: 8px; }
+  .shell .task-agent { max-width: calc(100% - 145px); flex: 1; }
+  .shell .task-mode { padding-inline: 5px; }
+  .shell .task-spacer { flex-basis: 100%; order: 1; height: 0; }
+  .shell .task-controls > button { order: 2; }
+  .shell .task-start.btn { margin-left: auto; }
+  .shell .work-tabs { gap: clamp(8px, 3vw, 16px); margin-top: 20px; flex-wrap: wrap; row-gap: 0; }
+  .shell .work-tabs button { font-size: 13px; gap: 4px; }
+  .shell .work-tabs > a { font-size: 0; gap: 0; min-height: 44px; padding-inline: 4px; }
+  .shell .work-meta { gap: 6px; flex-wrap: wrap; }
+  .shell .work-preview { padding: 0 8px 18px; }
+  .shell .agent-tiles { grid-template-columns: minmax(0,1fr); }
+  .shell .agenda-entry { flex-wrap: wrap; }
+  .shell .agenda-entry time { width: 100%; text-align: left; }
+  .shell .work-welcome .workspace-drawing { display: none; }
+  .shell .work-welcome p { max-width: none; }
+}
+/* Agent creation and version inspection */
+.shell .simple-agent { display: grid; gap: 18px; }
+.shell .simple-agent .field { margin: 0; min-width: 0; }
+.shell .agent-name-input { display: flex; align-items: center; gap: 10px; }
+.shell .simple-agent p { font-size: 13px; color: var(--ink-3); }
+.shell .simple-agent p.err { color: var(--red); }
+.shell .agent-directory { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 16px; }
+.shell .agent-profile {
+  display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 20px; gap: 16px; position: relative;
+}
+.shell .agent-profile:hover { border-color: var(--border-strong); }
+.shell .agent-profile-link, .shell .agent-options { display: flex; gap: 10px; align-items: center; }
+.shell .agent-profile-link { text-decoration: none; color: var(--ink); }
+.shell .agent-profile-link::after { content: ""; position: absolute; inset: 0; }
+.shell .agent-profile-link strong { font-size: 16px; font-weight: 600; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.shell .agent-profile-link > svg:last-child { margin-left: auto; color: var(--ink-3); flex: none; }
+.shell .version-tag { background: var(--raised); padding: 1px 6px; color: var(--ink-3); font: 12px/1.6 var(--font-mono); border-radius: var(--radius); }
+.shell .agent-profile p { font-size: 13px; color: var(--ink-3); overflow-wrap: anywhere; line-height: 1.55; }
+.shell .agent-profile dl { display: grid; grid-template-columns: auto 1fr; gap: 9px 16px; margin-top: auto; font-size: 13px; }
+.shell .agent-profile dt { color: var(--ink-3); }
+.shell .agent-profile dd { text-align: right; overflow-wrap: anywhere; }
+.shell .agent-options { border-top: 1px solid var(--border); padding-top: 16px; justify-content: flex-end; }
+.shell .agent-options a { position: relative; }
+.shell .agent-detail .automation-detail-section { margin-top: 18px; }
+.shell .agent-detail .contract-var > span { overflow-wrap: anywhere; min-width: 0; }
+.shell .agent-detail .work-tabs { margin: 22px 0; }
+.shell .agent-detail .automation-title-line h1 { overflow-wrap: anywhere; }
+.shell .run-views { margin: 0 0 18px; }
+.shell .run-view .session-detail-side { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 16px; align-items: start; }
+.shell .task-expand { color: var(--accent); cursor: pointer; font-size: 13px; margin: 4px 0; }
+.shell .run-detail-head .run-rerun { flex: none; border-color: var(--border-strong); }
+.shell .run-detail-head h1 { overflow-wrap: anywhere; }
+.shell .run-detail-head .sub { row-gap: 6px; }
+@media (max-width: 640px) {
+  .shell .agent-options { flex-wrap: wrap; }
+  .shell .agent-options .btn { flex: 1 1 auto; white-space: nowrap; }
+  .shell .simple-agent .quick-footer { gap: 8px; }
+  .shell .work-tabs button { font-size: clamp(11px, 3.45vw, 13px); }
+  .shell .work-tabs button span { padding: 0 4px; }
+  .shell .automation-detail .contract-var { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding: 12px 4px; }
+  .shell .automation-detail .automation-actions { padding-left: 0; }
+  .shell .automation-detail .contract-var > :first-child { font-weight: 500; }
+}
+.shell .schedule-agent { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.shell .simple-agent .sched { min-width: 0; }
+.shell .simple-agent .sched-freq { flex-wrap: wrap; }
+.shell .credential-action { margin-top: 24px; border-top: 1px solid var(--border); padding-top: 16px; }
+.shell .automation-detail-section[hidden] { display: none; }
+@media (max-width: 640px) {
+  .shell .schedule-agent { grid-template-columns: minmax(0,1fr); }
+}
+.shell .automation-recent { grid-column: 1 / -1; }
+.shell .automation-detail-section .automation-activity { padding: 0; border-top: 0; }
+.shell .preview-meta { font: 12px/1.6 var(--font-sans); color: var(--ink-3); margin: 8px 0; }
+.shell .preview-meta::first-letter, .shell .run-day-label::first-letter, .shell .run-filter::first-letter { text-transform: uppercase; }
+.shell .run-list .work-row { padding-inline: 16px; }
+.shell .work-entry .run-day-label { font-size: 13px; color: var(--ink-3); padding: 9px 16px; background: var(--raised); }
+.shell .work-meta .mono { font-size: 11px; }
+.shell .work-row .task-icon { width: 100%; }
+.shell .work-preview .work-result p { margin: 0; }
+.shell .automation-activity .work-row { padding-block: 15px; }
+.shell .automation-activity .work-meta { font-size: 12px; }
+.shell .automation-activity .work-preview { margin-top: 12px; }
+.shell .work-feed { container: work-items / inline-size; }
+@container work-items (max-width: 640px) {
+  .shell .work-row { grid-template-columns: 28px minmax(0,1fr) auto 36px; gap: 4px 8px; padding-block: 14px; }
+  .shell .work-symbol { width: 27px; height: 27px; align-self: start; }
+  .shell .work-row .work-copy { grid-column: 2 / 4; }
+  .shell .work-row .work-state { grid-area: 2 / 2; text-align: left; }
+  .shell .work-row time { grid-area: 2 / 3; }
+  .shell .work-row .task-icon { grid-area: 1 / 4; }
+}
+/* Guide a first launch without adding a permanent onboarding panel. */
+.shell .first-run-hint { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--ink-3); max-width: 54ch; }
+.shell .first-task, .shell .task-example {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+  font: 400 13px/1.55 var(--font-sans); color: var(--ink-3);
+}
+.shell .first-task { margin: 8px 0 14px; justify-content: space-between; }
+.shell .first-task strong { color: var(--ink); font-weight: 550; overflow-wrap: anywhere; }
+.shell .task-example { margin: 10px 2px 0; }
+.shell .task-example button { font-weight: 500; color: var(--ink); cursor: pointer; }
+.shell .task-example button:hover { text-decoration: underline; }
+.shell .task-icon.task-schedule { width: auto; padding: 0 8px; color: var(--ink-2); gap: 6px; }
+.shell .run-detail-head .sub a { overflow-wrap: anywhere; }
+.shell .run-actions { flex: none; display: flex; gap: 8px; flex-wrap: wrap; }
+.shell .run-feedback, .shell .run-report + .run-report { margin-bottom: 16px; }
+.shell .run-report + .run-report { margin-top: 16px; }
+.shell .run-feedback h2, .shell .schedule-confirmation h3 { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.shell .run-feedback p, .shell .schedule-confirmation p { line-height: 1.6; color: var(--ink-2); overflow-wrap: anywhere; }
+.shell .run-feedback p { margin: 8px 0 14px; font-size: 14px; }
+.shell .schedule-confirmation p { margin-top: 6px; }
+.shell .schedule-confirmation details { border-top: 1px solid var(--border); padding-top: 14px; min-width: 0; }
+.shell .schedule-confirmation summary { color: var(--ink-3); font-size: 13px; cursor: pointer; }
+.shell .schedule-confirmation .quick-footer { justify-content: flex-end; }
+@media (max-width: 900px) {
+  .shell .run-detail-head { flex-wrap: wrap; }
+}
+@media (max-width: 640px) {
+  .shell .task-icon.task-schedule { padding-inline: 4px; }
+  .shell .work-home .dashboard-header { align-items: flex-start; }
+  .shell .simple-agent .quick-footer { flex-wrap: wrap; }
+  .shell .simple-agent .sched-days { flex-wrap: wrap; }
+}
+.shell .quick-run, .shell .simple-agent, .shell .simple-agent .sched { grid-template-columns: minmax(0, 1fr); }
+.shell .quick-run .task-launcher { min-width: 0; }
+.shell .simple-agent.schedule-form { gap: 13px; }
+.shell .schedule-form .sched { gap: 10px; }
+.shell .schedule-form .sched-freq-option { padding-inline: 10px; }
+.shell .schedule-form .quick-footer { padding-top: 12px; padding-bottom: 6px; z-index: 1; }
+.shell .schedule-form .inp, .shell .simple-agent .inp { scroll-margin: 128px 0 100px; }
+.shell .schedule-form textarea.inp { min-height: 72px; }
+.shell .run-actions > .btn { white-space: nowrap; }
+@media (max-width: 640px) {
+  .shell .quick-run .task-agent { max-width: calc(100% - 134px); }
+  .shell .schedule-form .quick-footer .btn { padding-inline: 8px; font-size: 12px; }
+  .shell .schedule-form .quick-footer { gap: 4px; }
+  .shell .schedule-form .sched-zone { flex-basis: 140px; }
+  .shell .schedule-form .sched-narrow { flex-basis: 128px; }
+  .shell .task-example, .shell .first-run-hint { font-size: 12px; }
+}

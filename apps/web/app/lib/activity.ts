@@ -177,3 +177,11 @@ export function groupByDay(sessions: readonly Session[], now: Date = new Date())
   }
   return groups;
 }
+
+/** Keep the search term literal, including plus signs, percent and Unicode. */
+export function activityRequest(query: string, offset: number, limit: number) {
+  const params = new URLSearchParams({limit: String(limit), compact: "true"});
+  if (offset) params.set("offset", String(offset));
+  if (query.trim()) params.set("q", query.trim());
+  return "/sessions?" + params.toString();
+}

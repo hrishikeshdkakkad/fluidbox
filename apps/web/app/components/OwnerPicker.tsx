@@ -11,7 +11,7 @@ import { AuthMe, OwnerChoice, ownerOptions } from "../lib/api";
  * control plane re-enforces authority regardless of what this offers.
  *
  * `allowPersonal={false}` for github_app custody (organization-only). When only
- * one owner is possible (e.g. the operator, or a member on org-only custody) it
+ * one owner is possible (e.g. the operator) it
  * collapses to a static line rather than a pointless single radio.
  */
 export function OwnerPicker({
@@ -43,7 +43,7 @@ export function OwnerPicker({
       <div className="field">
         <span className="lab">Owner</span>
         <span className="helper">
-          {only ? `${only.label} — ${only.hint}.` : "Organization — visible to every member."}
+          {only ? `${only.label} — ${only.hint}.` : "Ask an organization admin or owner to add this connection."}
         </span>
       </div>
     );

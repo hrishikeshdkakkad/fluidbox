@@ -54,7 +54,7 @@ export function ActivityPulse({ sessions }: { sessions: Session[] }) {
         {counts.live > 0 && <span className="pulse-live">{counts.live} live</span>}
         {counts.attention > 0 && <span className="pulse-attention">{counts.attention} waiting</span>}
         {counts.failed > 0 && <span className="pulse-failed">{counts.failed} failed</span>}
-        {counts.completed > 0 && <span className="pulse-completed">{counts.completed} clean</span>}
+        {counts.completed > 0 && <span className="pulse-completed">{counts.completed} completed</span>}
         {total === 0 && <span className="pulse-quiet">a quiet day so far</span>}
       </div>
     </section>

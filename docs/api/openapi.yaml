@@ -311,8 +311,27 @@ paths:
       operationId: listRuns
       summary: List runs
       tags: [Runs]
+      description: |
+        With `compact=true`, returns summary rows for run history. An
+        unchanged page returns only `unchanged: true` and its `version`.
       parameters:
         - $ref: '#/components/parameters/Limit'
+        - name: compact
+          in: query
+          description: Return summary rows without full run specs. Accepts a limit of up to 500.
+          schema: { type: boolean, default: false }
+        - name: offset
+          in: query
+          description: Number of rows to skip. Requires compact mode.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: q
+          in: query
+          description: Case-insensitive search across run ID, task, agent, and trigger. Requires compact mode.
+          schema: { type: string }
+        - name: known_version
+          in: query
+          description: Version from an earlier request for this page. Requires compact mode.
+          schema: { type: string }
       responses:
         '200':
           description: The most recent runs visible to the caller.
@@ -324,7 +343,14 @@ paths:
                   sessions:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Session'
+                      anyOf:
+                        - $ref: '#/components/schemas/Session'
+                        - $ref: '#/components/schemas/ActivitySession'
+                  version: { type: string }
+                  has_more: { type: boolean }
+                  unchanged: { type: boolean }
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
@@ -392,9 +418,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: |
-            Refused by the subscription's concurrency policy — an invocation
-            arrived while a run of the same subscription was still active and
-            the policy is `skip_if_running`.
+            The agent head no longer matches `expected_rev`.
           content:
             application/json:
               schema:
@@ -775,7 +799,14 @@ paths:
       summary: List agents
       tags: [Agents]
       parameters:
-        - $ref: '#/components/parameters/Limit'
+        - name: limit
+          in: query
+          description: Maximum number of agents to return. Omit for the full list.
+          schema: { type: integer, minimum: 0 }
+        - name: offset
+          in: query
+          description: Number of agents to skip.
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: The agent list.
@@ -841,6 +872,8 @@ paths:
                 properties:
                   agent:
                     $ref: '#/components/schemas/Agent'
+                  revision:
+                    $ref: '#/components/schemas/AgentRevision'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -902,6 +935,7 @@ paths:
 
         In-flight runs are unaffected: they are governed by the snapshot they
         froze at creation.
+        A stale `base_rev` returns a conflict.
       tags: [Agents]
       requestBody:
         required: true
@@ -936,6 +970,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   # --------------------------------------------------------------- Policies --
   /v1/policies:
@@ -4155,6 +4191,10 @@ components:
           description: |
             `invoking_user` binds the invoker's own connection; `organization`
             binds an organization-owned one.
+        organization_connection_id:
+          type: string
+          format: uuid
+          description: Exact organization connection to use with organization binding mode.
 
     CreateAgent:
       type: object
@@ -4204,6 +4244,10 @@ components:
         revision; an explicit `[]` clears a list, and an explicit
         `{"kind":"scratch"}` clears the default workspace.
       properties:
+        base_rev:
+          type: integer
+          minimum: 0
+          description: Revision the edit was based on. Zero represents an empty history.
         harness:
           type: string
         model:
@@ -4318,6 +4362,10 @@ components:
         agent:
           type: string
           description: The agent's name or id.
+        expected_rev:
+          type: integer
+          minimum: 1
+          description: Revision the caller reviewed before starting the run.
         task:
           type: string
           description: What to do this time. Distinct from the agent's system prompt.
@@ -4348,6 +4396,23 @@ components:
           additionalProperties:
             type: string
             format: uuid
+
+    ActivitySession:
+      type: object
+      required: [id, agent_id, task, status, autonomy, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        agent_id: { type: string, format: uuid }
+        task: { type: string }
+        status: { type: string }
+        autonomy: { type: string }
+        created_at: { type: string, format: date-time }
+        trigger: { type: [object, "null"] }
+        base_commit: { type: [string, "null"] }
+        repo_source: { type: [string, "null"] }
+        result_summary:
+          type: [string, "null"]
+          description: Summary truncated for the activity list.
 
     Session:
       type: object

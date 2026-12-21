@@ -16,7 +16,7 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       // -- pre-split IA moves, retargeted at their /app destinations --------
-      { source: "/approvals", destination: "/app", permanent: true },
+      { source: "/approvals", destination: "/app/approvals", permanent: true },
       { source: "/policies", destination: "/app/governance", permanent: true },
       { source: "/connections", destination: "/app/integrations", permanent: true },
       { source: "/triggers", destination: "/app/automations", permanent: true },

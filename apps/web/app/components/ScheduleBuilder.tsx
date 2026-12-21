@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 /* A schedule picker that speaks in days and times, not cron fields.
  *
@@ -49,8 +49,30 @@ const DEFAULT_STATE: BuilderState = {
   raw: "",
 };
 
+// The control plane uses Rust cron, where SUN=1 through SAT=7. Emit
+// names so a Monday in the picker is unambiguous on the wire.
+const dayName = (value: number) => DAYS.find(day => day.value === value)!.short.toUpperCase();
+function dayNumber(token: string) {
+  if (/^[1-7]$/.test(token)) return Number(token) - 1;
+  return DAYS.find(day => day.short.toUpperCase() === token.toUpperCase())?.value;
+}
+
+function scheduleIssue(state: BuilderState): string {
+  if (state.frequency === "custom") return state.raw.trim() ? "" : "Enter a cron expression.";
+  if (state.frequency === "hourly") {
+    return /^\d{1,2}$/.test(state.minute) && Number(state.minute) <= 59 ? "" : "Choose a minute from 0 to 59.";
+  }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(state.time)) return "Choose a time.";
+  if (state.frequency === "weekly" && !state.days.length) return "Pick at least one day.";
+  if (state.frequency === "monthly" && (!Number.isInteger(state.dayOfMonth) || state.dayOfMonth < 1 || state.dayOfMonth > 28)) {
+    return "Choose a day from 1 to 28.";
+  }
+  return "";
+}
+
 /** Build the cron expression a given builder state represents. */
 export function buildCron(state: BuilderState): string {
+  if (scheduleIssue(state)) return "";
   const [hh, mm] = state.time.split(":");
   const hour = String(Number(hh ?? 0));
   const minute = String(Number(mm ?? 0));
@@ -60,9 +82,9 @@ export function buildCron(state: BuilderState): string {
     case "daily":
       return `${minute} ${hour} * * *`;
     case "weekdays":
-      return `${minute} ${hour} * * 1-5`;
+      return `${minute} ${hour} * * MON-FRI`;
     case "weekly": {
-      const days = state.days.length > 0 ? [...state.days].sort((a, b) => a - b) : [1];
+      const days = [...state.days].sort((a, b) => a - b).map(dayName);
       return `${minute} ${hour} * * ${days.join(",")}`;
     }
     case "monthly":
@@ -72,29 +94,36 @@ export function buildCron(state: BuilderState): string {
   }
 }
 
+export const DEFAULT_CRON = buildCron(DEFAULT_STATE);
+
 /** Recover a builder state from a cron string so an existing schedule opens in
  *  the picker rather than dumping the user into the raw field. Anything this
  *  does not recognise round-trips through `custom`, never silently rewritten. */
 export function parseCron(cron: string): BuilderState {
   const trimmed = cron.trim();
-  if (!trimmed) return DEFAULT_STATE;
+  if (!trimmed) return { ...DEFAULT_STATE, frequency: "custom", raw: "" };
   const parts = trimmed.split(/\s+/);
   if (parts.length !== 5) return { ...DEFAULT_STATE, frequency: "custom", raw: trimmed };
   const [min, hour, dom, month, dow] = parts;
   const numeric = (v: string) => /^\d+$/.test(v);
   const pad = (v: string) => String(Number(v)).padStart(2, "0");
 
+  if (Number(min) > 59 || Number(hour) > 23) return { ...DEFAULT_STATE, frequency: "custom", raw: trimmed };
   if (numeric(min) && hour === "*" && dom === "*" && month === "*" && dow === "*") {
     return { ...DEFAULT_STATE, frequency: "hourly", minute: pad(min) };
   }
   if (numeric(min) && numeric(hour) && month === "*") {
     const time = `${pad(hour)}:${pad(min)}`;
     if (dom === "*" && dow === "*") return { ...DEFAULT_STATE, frequency: "daily", time };
-    if (dom === "*" && dow === "1-5") return { ...DEFAULT_STATE, frequency: "weekdays", time };
-    if (dom === "*" && /^[0-6](,[0-6])*$/.test(dow)) {
-      return { ...DEFAULT_STATE, frequency: "weekly", time, days: dow.split(",").map(Number) };
+    if (dom === "*") {
+      if (/^(2-6|mon-fri)$/i.test(dow)) return { ...DEFAULT_STATE, frequency: "weekdays", time };
+      // The old dashboard wrote 1-5 for weekdays. Reflect what actually runs.
+      const days = dow === "1-5" ? [0, 1, 2, 3, 4] : dow.split(",").map(dayNumber);
+      if (days.every((d): d is number => d !== undefined)) {
+        return { ...DEFAULT_STATE, frequency: "weekly", time, days };
+      }
     }
-    if (numeric(dom) && dow === "*") {
+    if (numeric(dom) && Number(dom) >= 1 && Number(dom) <= 28 && dow === "*") {
       return { ...DEFAULT_STATE, frequency: "monthly", time, dayOfMonth: Number(dom) };
     }
   }
@@ -102,7 +131,10 @@ export function parseCron(cron: string): BuilderState {
 }
 
 /** The schedule as a sentence. This is the part a person actually checks. */
-export function describeSchedule(state: BuilderState, timezone: string): string {
+export function describeSchedule(selection: BuilderState, timezone: string): string {
+  const state = selection.frequency === "custom" ? parseCron(selection.raw) : selection;
+  const issue = scheduleIssue(state);
+  if (issue) return issue;
   const zone = timezone.trim() || "UTC";
   const at = (() => {
     const [hh, mm] = state.time.split(":");
@@ -110,13 +142,14 @@ export function describeSchedule(state: BuilderState, timezone: string): string 
   })();
   switch (state.frequency) {
     case "hourly":
-      return `Every hour at :${String(Number(state.minute || 0)).padStart(2, "0")} past, ${zone}`;
+      return Number(state.minute) === 0
+        ? `Every hour on the hour, ${zone}`
+        : `${Number(state.minute)} minute${Number(state.minute) === 1 ? "" : "s"} past every hour, ${zone}`;
     case "daily":
       return `Every day at ${at}, ${zone}`;
     case "weekdays":
       return `Monday to Friday at ${at}, ${zone}`;
     case "weekly": {
-      if (state.days.length === 0) return `Pick at least one day`;
       const names = [...state.days]
         .sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b))
         .map((d) => DAYS.find((day) => day.value === d)?.long ?? "")
@@ -161,26 +194,22 @@ export function ScheduleBuilder({
   onCron: (cron: string) => void;
   onTimezone: (timezone: string) => void;
 }) {
-  const [state, setState] = useState<BuilderState>(() => parseCron(cron));
+  // Only explicit edits publish a cron. Restoring a draft or opening an
+  // existing clock must never replace its value with the daily default.
+  const [picker, setPicker] = useState<{ cron: string; state: BuilderState } | null>(null);
+  const state = picker?.cron === cron ? picker.state : parseCron(cron);
   const zones = useMemo(() => timezones(), []);
+  const cronHintId = useId();
 
-  // The builder owns the expression: every state change republishes the cron so
-  // the parent never has to know how it was authored.
-  useEffect(() => {
-    onCron(buildCron(state));
-    // `onCron` is a fresh closure each render; depending on it would loop.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state]);
-
-  const patch = (next: Partial<BuilderState>) => setState((current) => ({ ...current, ...next }));
-  const toggleDay = (day: number) =>
-    setState((current) => ({
-      ...current,
-      days: current.days.includes(day)
-        ? current.days.filter((d) => d !== day)
-        : [...current.days, day],
-    }));
-
+  const patch = (next: Partial<BuilderState>) => {
+    const updated = { ...state, ...next };
+    const expression = buildCron(updated);
+    setPicker({ cron: expression, state: updated });
+    onCron(expression);
+  };
+  const toggleDay = (day: number) => patch({
+    days: state.days.includes(day) ? state.days.filter(d => d !== day) : [...state.days, day],
+  });
   const generated = buildCron(state);
 
   return (
@@ -194,7 +223,14 @@ export function ScheduleBuilder({
               type="button"
               className={`sched-freq-option ${state.frequency === option.id ? "on" : ""}`}
               aria-pressed={state.frequency === option.id}
-              onClick={() => patch({ frequency: option.id })}
+              onClick={() => {
+                if (option.id === state.frequency) return;
+                if (option.id === "custom") {
+                  setPicker({ cron, state: { ...state, frequency: "custom", raw: cron } });
+                } else {
+                  patch({ frequency: option.id });
+                }
+              }}
             >
               {option.label}
             </button>
@@ -211,7 +247,7 @@ export function ScheduleBuilder({
               type="number"
               min={0}
               max={59}
-              value={Number(state.minute)}
+              value={state.minute}
               onChange={(event) => patch({ minute: event.target.value })}
             />
           </label>
@@ -256,7 +292,7 @@ export function ScheduleBuilder({
               type="number"
               min={1}
               max={28}
-              value={state.dayOfMonth}
+              value={state.dayOfMonth || ""}
               onChange={(event) => patch({ dayOfMonth: Number(event.target.value) })}
             />
             <span className="field-hint">1–28, so every month fires.</span>
@@ -270,9 +306,13 @@ export function ScheduleBuilder({
               className="inp mono"
               value={state.raw}
               onChange={(event) => patch({ raw: event.target.value })}
-              placeholder="0 7 * * 1-5"
+              placeholder="0 7 * * MON-FRI"
+              aria-describedby={cronHintId}
             />
-            <span className="field-hint">Standard 5-field cron, or 6 fields with seconds.</span>
+            <span className="field-hint" id={cronHintId}>
+              Use weekday names such as MON when importing cron. FluidBox counts SUN as 1
+              through SAT as 7. When you specify both day of month and weekday, both must match.
+            </span>
           </label>
         )}
 
@@ -293,9 +333,9 @@ export function ScheduleBuilder({
         </label>
       </div>
 
-      <p className="sched-summary">
+      <p className="sched-summary" role="status">
         <span>{describeSchedule(state, timezone)}</span>
-        {generated.trim() && <code className="sched-cron">{generated}</code>}
+        {state.frequency === "custom" && generated.trim() && <code className="sched-cron">{generated}</code>}
       </p>
     </div>
   );
