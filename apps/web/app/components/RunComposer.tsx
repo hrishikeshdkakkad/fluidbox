@@ -217,15 +217,13 @@ function ComposerForm({
   // "default", and the governing policy's autonomy_summary gates the autonomy
   // toggle instead of letting the server 400 at submit.
   const [policyName, setPolicyName] = useState(initial.policyName ?? "default");
-  // Adopt the deployment's default once, when the catalog first arrives, and
-  // only while the runtime fields are untouched. Adjusting during render
-  // avoids painting a model this deployment may not serve.
+  const pickRuntime = (id: string) => { setHarness(id); setModel(defaultModelFor(harnesses, id)); };
+  // Adopt the deployment's default once, while the runtime fields are untouched.
   const firstRuntime = choosingDefault ? harnesses.find(h => h.available) : undefined;
   if (firstRuntime) {
     setChoosingDefault(false);
     if (agentChoice === "new" && !revisionTouched && !reasoningEffort && model === initial.model && harness === initial.harness) {
-      setHarness(firstRuntime.id);
-      setModel(defaultModelFor(harnesses, firstRuntime.id));
+      pickRuntime(firstRuntime.id);
       if (policyName === "default") setPolicyName(defaultPolicyFor(harnesses, firstRuntime.id));
     }
   }
@@ -718,7 +716,6 @@ function ComposerForm({
     if (runtime && !runtime.available) {
       return `The ${runtime.display_name} runtime is not available on this deployment.`;
     }
-    if (!model) return "Choose an available model.";
     if (searchOnly && (pins.length || requirements.length || workspace.mode === "git" || workspace.mode === "local" || agentNetwork.mode !== "offline")) {
       return "Web search needs a scratch workspace, offline sandbox and no attached tools.";
     }
@@ -1419,11 +1416,10 @@ function ComposerForm({
                         harnesses={harnesses}
                         value={harness}
                         onChange={(nextHarness) => {
-                          setHarness(nextHarness);
+                          pickRuntime(nextHarness);
                           if (agentChoice === "new" && policyName === defaultPolicyFor(harnesses, harness)) {
                             setPolicyName(defaultPolicyFor(harnesses, nextHarness));
                           }
-                          setModel(defaultModelFor(harnesses, nextHarness));
                           setReasoningEffort("");
                           touchRevision();
                         }}
