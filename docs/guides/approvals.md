@@ -27,7 +27,7 @@ Three decisions:
 
 `GET /v1/approvals` lists everything pending;
 `GET /v1/sessions/{id}/approvals` scopes to one run. The dashboard's
-attention strip is the same data.
+Approvals page (`/app/approvals`) shows the same list, soonest expiry first.
 
 ## Scope — how far one "yes" reaches
 
@@ -52,6 +52,10 @@ nothing duplicates and nothing hangs.
 An unanswered approval expires after the policy's TTL (per-rule overridable)
 and the expiry action is **deny**. There is no configuration in which
 nobody-was-watching results in more permission than somebody-said-yes.
+
+A run that ends first — cancelled, failed or out of budget — closes its pending
+approvals as `cancelled` in the same transaction. A decision that arrives after
+that, or after expiry, returns `409 approval is not pending` and changes nothing.
 
 ## Autonomous runs — rewritten, not bypassed
 

@@ -27,12 +27,12 @@ const LIFECYCLE: { n: string; t: string; b: string }[] = [
   {
     n: "03",
     t: "Provision — a fresh sandbox, no secrets",
-    b: "A disposable container from the harness's runner image. Its only credential is a per-session token — disguised as its model API key — and it has no network egress to use anything else.",
+    b: "A disposable container from the harness's runner image. It holds only per-session tokens, never a real credential. On Kubernetes it reaches nothing but the control plane unless the run was granted more; the Docker default leaves the network open for local development.",
   },
   {
     n: "04",
     t: "Execute — the harness speaks one contract",
-    b: "Claude Agent SDK or Codex, behind the same HTTP runner contract: tool calls to /permission, message streams to /events, liveness to /heartbeat, the outcome to /result. Model calls ride the LLM facade, which meters usage as it streams.",
+    b: "Claude Agent SDK, Codex, fx or Pi, behind the same HTTP runner contract: tool calls to /permission, message streams to /events, liveness to /heartbeat, the outcome to /result. Model calls ride the LLM facade, which meters usage as it streams.",
   },
   {
     n: "05",
@@ -106,7 +106,7 @@ export default function ProductPage() {
               <i />
               <i />
             </span>
-            <span className="st-window-title">fluidbox — operations</span>
+            <span className="st-window-title">fluidbox — agent workspace</span>
           </div>
           <Image
             src="/product/overview-light.png"
@@ -114,7 +114,7 @@ export default function ProductPage() {
             height={900}
             sizes="(max-width: 720px) 100vw, 1100px"
             loading="lazy"
-            alt="The fluidbox dashboard overview: operations counters for active sandboxes, runs needing review, and completions; the agent, integration, and MCP resource lists; and run history."
+            alt="The fluidbox agent workspace: a box to give an agent a task, tabs for recent runs, upcoming schedules and approvals, and the list of agents."
           />
         </div>
         <p className="try-note" style={{ marginTop: 14 }}>
@@ -174,7 +174,7 @@ export default function ProductPage() {
         <h2 className="site-h2">Docker for the desk, Kubernetes for the fleet.</h2>
         <p className="site-lead">
           One compose command runs the whole stack from published images. The
-          Helm chart deploys the production shape: sandboxes as Jobs behind
+          Helm chart deploys the production shape: sandboxes as Pods behind
           admission-gated deny-all NetworkPolicies, the runner contract on a
           separate listener, published OCI images and chart.
         </p>

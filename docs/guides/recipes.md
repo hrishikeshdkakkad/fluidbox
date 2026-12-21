@@ -70,7 +70,8 @@ Strict JSON (`fluidbox-core::recipe::RecipeDefinition`; unknown fields refused):
     "budgets": { "max_cost_usd": 1.0, "max_wall_clock_secs": 900, "max_tool_calls": 80 },
     "connection_requirements": [{ "slot": "tickets",
         "connector": { "url": "$param:mcp_connection.base_url" },
-        "required_tools": "$param:tools", "binding_mode": "organization" }],
+        "required_tools": "$param:tools", "binding_mode": "organization",
+        "organization_connection_id": "$param:mcp_connection.id" }],
     "workspace": { "kind": "git_repository",
         "connection_id": "$param:github_connection", "repository": "$param:repository" }
   }],
@@ -97,6 +98,8 @@ Rendering (one pass, two mechanisms):
   `{{…}}` is left for the run-time renderer (event/schedule context), so the two never collide.
 - Connection parameters resolve to `{id, provider, display_name, base_url}` before rendering;
   bare `$param:x` yields the id, `.base_url` yields the URL binding resolution matches on.
+- `organization_connection_id` is optional and pins the exact organization connection chosen at
+  deploy. Without it, a run binds whichever organization connection matches the URL.
 
 ### `params_schema` (the frozen contract)
 
@@ -146,7 +149,7 @@ intended.
   `resources.mutate` + `subscriptions.manage`); browsing is open to any member.
 - Trigger tokens and callback secrets are minted inside the stamp transaction, returned once,
   sha256/AEAD at rest, and rotate on the automation page like any subscription credential.
-- Acceptance: `scripts/recipes-e2e.sh` (e2e phase 10/11) — hermetic throwaway DB, RLS-enforcing,
+- Acceptance: `scripts/recipes-e2e.sh` (e2e phase 10 of 13) — hermetic throwaway DB, RLS-enforcing,
   fake GitHub + file:// clone seams; set
   `FLUIDBOX_RECIPES_SANDBOX_IMAGE=fluidbox-replay-runner:dev` to run the execution phases through
   a real sandbox at $0.

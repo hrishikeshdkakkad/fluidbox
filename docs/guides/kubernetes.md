@@ -33,7 +33,7 @@ One run becomes **one bare Pod** in a dedicated sandbox namespace (default `flui
   ┌─────────────────────── sandbox Pod (per run) ───────────────────────┐
   │  initContainer: workspace          collector container (long-lived)  │
   │  pulls the credential-free   ───▶  runner container       ───▶       │
-  │  workspace archive from the        (Claude SDK or Codex)   computes  │
+  │  workspace archive from the        (any runtime)           computes  │
   │  control plane's PVC                the agent runs here     a diff    │
   └──────────────────────────────────────────────────────────────────────┘
         ▲ session token only                    ▲ egress: internal :8788 ONLY
@@ -46,6 +46,7 @@ One run becomes **one bare Pod** in a dedicated sandbox namespace (default `flui
 - **Run admission is gated on proven enforcement.** At boot, fluidbox runs a probe and refuses to admit runs until it confirms the cluster's CNI actually enforces NetworkPolicy (`FLUIDBOX_REQUIRE_ENFORCED_NETPOL=true`). A cluster that silently ignores policy is **fail-closed**, not fail-open.
 - **Per-run Secrets are owner-referenced** for automatic garbage collection; the Pod and its Secret disappear on terminal.
 - **Finalization is durable** — the diff is collected before the terminal transition, and interrupted finalizations are recovered after a control-plane restart.
+- **Readiness follows the database.** The probe uses `/v1/health/ready`. An apiserver outage does not fail it, so running Pods keep reaching the control plane.
 
 The Docker provider stays the default (`FLUIDBOX_PROVIDER=docker`) and is never demoted; Kubernetes lands **beside** it via the same `ExecutionProvider` trait and the same HTTP runner contract.
 

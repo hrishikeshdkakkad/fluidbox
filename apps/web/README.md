@@ -26,10 +26,12 @@ just dev           # (from the repo root) gateway + server + dashboard together
 Open <http://localhost:3000>. The origin serves three surfaces: the public
 marketing site at `/` (`/product`, `/open-source`, `/security`, `/changelog`,
 `/pricing`), the public developer docs at `/docs`, and the application under
-`/app` — Runs `/app` (home, with the approvals attention strip), Agents
-`/app/agents`, Capabilities `/app/capabilities`, Integrations
-`/app/integrations`, Automations `/app/automations`, Settings `/app/settings`;
-run detail lives at `/app/sessions/{id}`. Pre-split URLs (`/agents`,
+`/app` — Overview `/app` (start, schedule and review work), Agents
+`/app/agents`, Runs `/app/activity`, Automations `/app/automations`, Approvals
+`/app/approvals`, Resources `/app/resources` with Tools & MCP
+`/app/capabilities` and Integrations `/app/integrations`, Recipes
+`/app/recipes`, Governance `/app/governance` and Settings `/app/settings`; run
+detail lives at `/app/sessions/{id}`. `app/lib/nav.ts` is the source of this list. Pre-split URLs (`/agents`,
 `/developer/…`, …) redirect permanently.
 
 ## Gotchas

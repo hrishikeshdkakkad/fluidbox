@@ -1,5 +1,10 @@
 # Fluidbox on GCP — operations runbook
 
+> **Nothing described here is running.** The GCP project was deleted on
+> 2026-11-21 and the `deploy` workflow is disabled. This document is kept as a
+> reference for the next deployment. Project names, addresses and resource IDs
+> are those of the deleted one.
+
 Companion to [`gcp-architecture.md`](./gcp-architecture.md). Project
 `fluidbox-506603`, cluster `fluidbox` in **zone** `us-central1-c`.
 

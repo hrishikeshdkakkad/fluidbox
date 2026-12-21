@@ -11,7 +11,7 @@ A policy is evaluated on **every tool call** an agent makes. The verdict is one 
 
 ## Authoring (the Governance page)
 
-`/governance` lists every policy with its latest version and blast radius (agents using it). A policy's page is a **draft editor**:
+`/app/governance` lists every policy with its latest version and blast radius (agents using it). A policy's page is a **draft editor**:
 
 - **Rules** — ordered, first-match-wins; each rule has tool matchers (`*` suffix wildcards), an action, and optional `paths` / `shell` constraints. The per-tool **matrix** is the fast path: clicking a tool writes an exact-name head rule into the draft.
 - **Defaults · Budgets · Approvals · Autonomy · Egress** — flat forms.
@@ -119,4 +119,14 @@ An agent revision names its policy; the policy's `budgets` are a ceiling the rev
 
 A policy edit moves the **policy** verdict only. Trust tier (fork-PR read-only), budgets, and frozen-capability availability are all enforced above policy in the gate. Edits affect **future** runs only — in-flight runs keep their frozen snapshot, and the version history records who changed what, when, and why.
 
-The seed policy ([`policies/default.yaml`](../../policies/default.yaml)) is a good starting point: read-only tools allowed, workspace-scoped writes, a shell classifier derived from observed agent behavior (rationale in its comments), exfil/destructive commands denied, everything else paused for a human. Its exact semantics are pinned by the `seed_policy_semantics` test in `fluidbox-core`.
+A new deployment is seeded with five policies:
+
+| Policy | Use it for |
+| --- | --- |
+| `default` | General coding work. Unlisted tools ask a person. |
+| `standard` | The same posture with tighter budgets, and network access that an operator can grant. |
+| `governed` | Read-mostly work. Writes need a person and autonomous runs are refused. |
+| `unrestricted` | Trusted internal automation only. Unlisted tools are allowed. |
+| `web-search` | The Perplexity runtime. One search and nothing else. |
+
+`default` ([`policies/default.yaml`](../../policies/default.yaml)) is a good starting point: read-only tools allowed, workspace-scoped writes, a shell classifier derived from observed agent behavior (rationale in its comments), exfil/destructive commands denied, everything else paused for a human. Its exact semantics are pinned by the `seed_policy_semantics` test in `fluidbox-core`.

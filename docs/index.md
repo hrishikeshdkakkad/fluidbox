@@ -17,11 +17,13 @@ exactly what it did and why it was allowed to.
 
 | I want to… | Go to |
 | --- | --- |
-| Start a run in five minutes | [Getting started](./guides/getting-started.md) |
+| Run your first agent | [Getting started](./guides/getting-started.md) |
 | Learn the object model | [Concepts](./guides/concepts.md) |
 | Understand which credential to use | [Authentication](./guides/authentication.md) |
+| Choose a runtime and model | [Agents & revisions](./guides/agents.md) |
 | Understand what an agent is allowed to do | [The permission gate](./guides/governance.md) |
 | Deploy with published images | [Docker](./guides/docker.md) |
+| Deploy on a cluster | [Kubernetes](./guides/kubernetes.md) |
 | Build my own agent harness | [Building a harness](./guides/runner-contract.md) |
 | Look up an endpoint | [API reference](./api/openapi.yaml) |
 
@@ -83,8 +85,9 @@ Three separate inversions enforce the same rule:
 - **Brokered tools** — credentialed MCP servers are called *by the control
   plane*. The sandbox sends intent and receives a governed result.
 - **Git** — the credentialed fetch happens control-plane-side before the agent
-  starts. The agent only ever sees a bind-mounted copy, and the sandbox itself
-  stays egress-free.
+  starts. The agent only ever sees a bind-mounted copy, so the sandbox needs no
+  network access for it. Whether it has any depends on the
+  [deployment](./guides/security.md#the-workload-goes-only-where-it-was-granted).
 
 ### 4. Every tool call passes one gate
 

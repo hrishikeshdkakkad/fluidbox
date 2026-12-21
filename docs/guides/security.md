@@ -13,8 +13,9 @@ The same inversion, three times:
 
 - **Model access** — the sandbox's `ANTHROPIC_API_KEY` *is its session
   token*. The LLM facade validates it, enforces the budget stop, swaps in
-  the real upstream credential (held only by the gateway container), and
-  meters the streamed response as it forwards.
+  the real upstream credential (held by the gateway container, or by the
+  control plane when it calls the provider directly), and meters the streamed
+  response as it forwards.
 - **Git** — the credentialed fetch happens **control-plane-side, before the
   agent exists**, with credentials passed to git via ephemeral environment
   configuration — never argv, never on-disk config. The sandbox sees a

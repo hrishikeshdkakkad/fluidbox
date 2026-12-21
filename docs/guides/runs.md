@@ -32,9 +32,12 @@ RUN=$(curl -sX POST "$FLUIDBOX_URL/v1/sessions" \
   rewritten to the policy's fallback *inside* the engine (both verdicts
   recorded). A policy may forbid autonomy outright.
 
+- `expected_rev` — optional; the revision you reviewed. If the agent has moved
+  on since, the call returns `409` instead of running something you have not seen.
+
 ## What freezes at creation
 
-The **RunSpec**: the revision's model and system prompt, the task, a **full
+The **RunSpec**: the revision's model, reasoning effort and system prompt, the task, a **full
 policy snapshot**, the resolved workspace, the effective budgets (policy ∩
 revision ∩ run — tightening only), the exact tool surface (sandbox tool
 schemas and brokered bindings with their tool snapshots), and the invocation
@@ -43,17 +46,29 @@ in that snapshot; nothing that happens later can rewrite it.
 
 ## The lifecycle
 
-`initializing` (workspace prepared control-plane-side) → `running` →
-`awaiting_approval` (paused on a human decision, possibly repeatedly) → one
+`created` → `provisioning` → `initializing` (workspace prepared
+control-plane-side) → `running` → `awaiting_approval` (paused on a human
+decision, possibly repeatedly) → `finalizing` (diff and cost collected) → one
 of four terminal states: `completed`, `failed`, `cancelled`,
 `budget_exceeded`. The **server is the single status writer** — the runner
 only reports; a crashed sandbox is noticed by the heartbeat watchdog, a
 stuck run by the wall-clock sweeper.
 
+Two states can come before provisioning, and neither has a sandbox or spends
+anything: `awaiting_authorization` (a person must accept the run's network
+access) and `queued` (the deployment caps concurrent runs and none is free). A
+run that waits in the queue past the deployment's limit fails with that reason.
+
 ```bash
 curl -sX POST "$FLUIDBOX_URL/v1/sessions/$RUN/cancel" \
   -H "Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN"
 ```
+
+A cancelled run passes through `cancelling` while its sandbox stops. Any
+approval it was waiting on is closed as `cancelled` at the same moment.
+
+To list past runs, `GET /v1/sessions?compact=true` returns summary rows and
+accepts `q` to search by run, task, agent or trigger.
 
 ## Follow the timeline
 
@@ -83,7 +98,8 @@ The vocabulary you will see, in the order a governed tool call produces it:
 | `tool.decision` | The gate's verdict — allow, deny, or "ask a human" — with its source (budget, capability, schema, trust tier, policy, approval). |
 | `approval.requested` / `approval.decided` | The pause and the human (or expiry) decision. |
 | `tool.brokered` | A control-plane-executed tool call completed: latency and a result digest, never payloads. |
-| usage events | Metered model usage as the facade tees the stream. |
+| `model.response` | Metered usage for one model request. |
+| `artifact.collected` / `run.result` | The diff was saved; the run's outcome. |
 
 Prompts and file contents never appear — the ledger only accepts redacted
 events, and that is enforced by construction, not convention.
@@ -97,9 +113,11 @@ curl -s "$FLUIDBOX_URL/v1/sessions/$RUN/artifacts" -H "Authorization: Bearer $FL
 ```
 
 Artifacts include the workspace **diff** — what the agent actually changed,
-reviewable before anything leaves the machine. Cost is **measured, not
-estimated**: usage is teed off the streaming model response by the facade as
-it passes through, and the same numbers back the budget stop.
+reviewable before anything leaves the machine. Token usage is **measured**: the
+facade reads it off the streaming model response as it passes through. Dollar
+cost applies published list prices to those tokens, and the same numbers back
+the budget stop. A model fluidbox has no price for reports no cost and is
+limited by tokens, time and tool calls instead.
 
 ## Runs started by machines
 

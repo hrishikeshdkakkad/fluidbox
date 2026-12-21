@@ -1,6 +1,6 @@
 // The permission gate's decision sequence — a real, fixed order in the
 // product (internal.rs::decide_tool_call), which is why this strip is
-// allowed to be ordered. Every tool call, both harnesses, both tool classes,
+// allowed to be ordered. Every tool call, every runtime, both tool classes,
 // every autonomy mode: this exact sequence.
 
 const STAGES: { name: string; note: string }[] = [
