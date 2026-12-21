@@ -28,12 +28,12 @@ What that starts:
 | Service | Image | Role |
 | --- | --- | --- |
 | `postgres` | `postgres:16` | bundled database (volume `fluidbox-pg`) |
-| `litellm` | pinned gateway image | the **only** container holding provider keys |
+| `litellm` | pinned gateway image | holds the inference provider keys |
 | `server` | `ghcr.io/hrishikeshdkakkad/fluidbox-server` | the Rust control plane, `:8787` |
 | `web` | `ghcr.io/hrishikeshdkakkad/fluidbox-web` | the dashboard + public site, `:3000` |
 
-The `--profile runners pull` fetches the two **runner images**
-(`fluidbox-sandbox-runner`, `fluidbox-codex-runner`) into the host daemon.
+The `--profile runners pull` fetches the five **runner images**
+(`fluidbox-sandbox-runner`, `fluidbox-codex-runner`, `fluidbox-fx-runner`, `fluidbox-pi-runner`, `fluidbox-perplexity-runner`) into the host daemon.
 They are not services: the server spawns them as sibling containers over the
 mounted Docker socket, so they must exist host-side before the first run.
 
@@ -80,7 +80,7 @@ Both use the same `.env`, the same Postgres container and the same port, so
 they are one stack rather than two: stop `./fluidbox`'s control plane
 (`./fluidbox down`) before `just dev` starts its own on `:8787`.
 
-`just sandbox-build` / `just codex-build` rebuild the runner images after
+`just sandbox-build`, `just codex-build`, `just fx-build`, `just pi-build` and `just perplexity-build` rebuild the runner images after
 editing `images/` (`./fluidbox up` rebuilds the Claude runner image for you).
 
 ## Where the isolation actually is
@@ -96,8 +96,8 @@ NetworkPolicy-enforced zero egress.
 
 ## Published images
 
-Releases publish five images to GHCR (`server`, `web`, `sandbox-runner`,
-`codex-runner`, plus the Helm chart as OCI). Pin runner images to the
+Releases publish eight images to GHCR (`server`, `web`, `sandbox-runner`,
+`codex-runner`, `fx-runner`, `pi-runner`, `perplexity-runner`, `workspaced`, plus the Helm chart as OCI). Pin runner images to the
 release you deploy — the runner contract is versioned with the server, and
 a mismatched pair refuses loudly rather than degrading silently.
 

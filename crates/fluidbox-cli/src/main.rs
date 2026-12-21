@@ -244,23 +244,30 @@ async fn load_diff(client: &Client, id: &str, events: &[Value]) -> Result<Diff> 
         let art = client
             .get(&format!("/v1/sessions/{id}/artifacts/{aid}"))
             .await?;
-        return Ok(Diff::Patch(
-            art.pointer("/artifact/content")
-                .and_then(|c| c.as_str())
-                .unwrap_or("")
-                .to_string(),
-        ));
+        let content = art.pointer("/artifact/content").and_then(Value::as_str);
+        return Ok(classify_diff(content, events));
     }
-    // No artifact: the ledger says why, when it knows.
+    Ok(classify_diff(None, events))
+}
+
+fn classify_diff(content: Option<&str>, events: &[Value]) -> Diff {
+    // The collector can upgrade a missing marker to a real patch on retry.
+    // In that case the old event must not eclipse the newer artifact.
+    let marker = content
+        .and_then(|text| text.strip_prefix("(diff unavailable: "))
+        .and_then(|reason| reason.strip_suffix(')'));
+    if let (Some(patch), None) = (content, marker) {
+        return Diff::Patch(patch.to_owned());
+    }
     let missing = events.iter().rev().find_map(|ev| {
         let d = ev.pointer("/payload/data")?;
         (str_of(ev, "type") == "artifact.missing" && str_of(d, "kind") == "diff")
-            .then(|| str_of(d, "reason").to_string())
+            .then(|| str_of(d, "reason"))
     });
-    Ok(match missing {
-        Some(reason) => Diff::Missing(reason),
+    match missing.or(marker) {
+        Some(reason) => Diff::Missing(reason.to_owned()),
         None => Diff::Absent,
-    })
+    }
 }
 
 /// Read the run back and print its summary. Returns the status it found.
@@ -327,6 +334,28 @@ fn no_admin_token() -> anyhow::Error {
          it for you:  ./fluidbox …\n  or pass it yourself:  --token <token>  /  \
          export FLUIDBOX_ADMIN_TOKEN=<token>"
     )
+}
+
+const AGENT_PAGE_SIZE: usize = 50;
+
+/// Older servers ignore limit and offset. Stop when a full page repeats,
+/// and keep the server's name ordering when page boundaries overlap.
+fn append_agent_page(
+    rows: &mut Vec<Value>,
+    seen: &mut std::collections::HashSet<String>,
+    response: &Value,
+) -> Result<bool> {
+    let page = response["agents"]
+        .as_array()
+        .context("missing agent list")?;
+    let before = rows.len();
+    for agent in page {
+        let id = agent["id"].as_str().context("missing agent id")?;
+        if seen.insert(id.to_owned()) {
+            rows.push(agent.clone());
+        }
+    }
+    Ok(page.len() == AGENT_PAGE_SIZE && rows.len() > before)
 }
 
 async fn run(cli: Cli) -> Result<u8> {
@@ -626,8 +655,19 @@ async fn run(cli: Cli) -> Result<u8> {
             ));
         }
         Cmd::Agents => {
-            let res = client.get("/v1/agents").await?;
-            for a in res["agents"].as_array().cloned().unwrap_or_default() {
+            let mut agents = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for offset in (0usize..).step_by(AGENT_PAGE_SIZE) {
+                let res = client
+                    .get(&format!(
+                        "/v1/agents?limit={AGENT_PAGE_SIZE}&offset={offset}"
+                    ))
+                    .await?;
+                if !append_agent_page(&mut agents, &mut seen, &res)? {
+                    break;
+                }
+            }
+            for a in agents {
                 println!(
                     "{}  {}",
                     a["name"].as_str().unwrap_or(""),
@@ -656,6 +696,40 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn agent_pages_preserve_order_and_terminate_on_repeated_or_short_pages() {
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let first =
+            json!({"agents": (0..50).map(|i|json!({"id":i.to_string()})).collect::<Vec<_>>()});
+        assert!(append_agent_page(&mut rows, &mut seen, &first).unwrap());
+        assert!(!append_agent_page(&mut rows, &mut seen, &first).unwrap());
+        let last = json!({"agents": [{"id":"49"},{"id":"50"}]});
+        assert!(!append_agent_page(&mut rows, &mut seen, &last).unwrap());
+        assert_eq!(rows.len(), 51);
+        assert_eq!(rows[0]["id"], "0");
+        assert_eq!(rows[50]["id"], "50");
+        assert!(append_agent_page(&mut rows, &mut seen, &json!({})).is_err());
+    }
+
+    #[test]
+    fn missing_diff_is_never_printed_as_a_patch() {
+        let missing = serde_json::json!({"type":"artifact.missing","payload":{"data":{"kind":"diff","reason":"timeout"}}});
+        let events = &[missing];
+        let marker = Some("(diff unavailable: timeout)");
+        for (body, ledger) in [
+            (None, &events[..]),
+            (marker, &events[..]),
+            (marker, &[][..]),
+        ] {
+            assert!(matches!(classify_diff(body, ledger), Diff::Missing(s) if s == "timeout"));
+        }
+        assert!(matches!(classify_diff(None, &[]), Diff::Absent));
+        for patch in ["", "diff --git a/f b/f"] {
+            assert!(matches!(classify_diff(Some(patch), events), Diff::Patch(s) if s == patch));
+        }
+    }
 
     #[test]
     fn the_command_tree_is_well_formed() {

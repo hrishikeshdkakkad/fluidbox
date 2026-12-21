@@ -167,6 +167,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
             <div className="contract-vars">
               <Row label="Runtime" value={shown.harness} />
               <Row label="Model" value={shown.model} mono />
+              {shown.reasoning_effort && <Row label="Reasoning effort" value={shown.reasoning_effort} />}
               <Row label="Policy" value={policyName} />
               <Row label="Network" value={summarizeRequest(requestOf(shown.network))} />
               <Row label="Workspace" value={shown.default_workspace ? workspaceLabel(shown.default_workspace) : "Scratch sandbox"} />

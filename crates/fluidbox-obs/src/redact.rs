@@ -80,6 +80,7 @@ const PATTERNS: &[(&str, &str)] = &[
     ),
     // ── model-provider keys ─────────────────────────────────────────────────
     (r"sk-ant-[A-Za-z0-9_\-]{8,}", PLACEHOLDER),
+    (r"pplx-[A-Za-z0-9_\-]{16,}", PLACEHOLDER),
     (r"sk-proj-[A-Za-z0-9_\-]{16,}", PLACEHOLDER),
     (r"sk-[A-Za-z0-9]{20,}", PLACEHOLDER),
     // ── git forge ───────────────────────────────────────────────────────────
@@ -368,6 +369,7 @@ pub fn secret_corpus() -> Vec<(&'static str, String, String)> {
             format!("sk-ant-api03-{}", a('e', 40)),
             a('e', 40),
         ),
+        ("perplexity key", format!("pplx-{}", a('p', 40)), a('p', 40)),
         ("openai key", format!("sk-{}", a('f', 32)), a('f', 32)),
         (
             "openai project key",

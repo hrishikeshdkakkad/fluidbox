@@ -161,7 +161,7 @@ configure() {
 
   # Which model path this stack uses — the shell wins over .env, as everywhere.
   case "${LLM_UPSTREAM_URL:-$(env_get "$ENV_FILE" LLM_UPSTREAM_URL)}" in
-    *api.anthropic.com*) USE_GATEWAY=0 ;;
+    https://api.anthropic.com|https://api.anthropic.com/|https://api.openai.com|https://api.openai.com/) USE_GATEWAY=0 ;;
     *) USE_GATEWAY=1 ;;
   esac
 
@@ -396,6 +396,7 @@ fingerprint() {
     ls -ln "$SERVER_BIN" 2>/dev/null
     cksum < "$ENV_FILE"
     printf '%s' "${ANTHROPIC_API_KEY:-}" | cksum
+    printf '%s' "${OPENAI_API_KEY:-}" | cksum
     printf '%s\n' "${DOCKER_HOST:-}" "${DOCKER_CONTEXT:-}" "$(docker context show 2>/dev/null)"
   } | cksum | awk '{ print $1 }'
 }
@@ -642,7 +643,7 @@ status() {
     warn "docker: not running"
   fi
   case "${LLM_UPSTREAM_URL:-http://127.0.0.1:4000}" in
-    *api.anthropic.com*) ok "model upstream: api.anthropic.com, called directly by the control plane" ;;
+    https://api.anthropic.com|https://api.anthropic.com/|https://api.openai.com|https://api.openai.com/) ok "Direct provider access from the control plane" ;;
     *) ok "model upstream: ${LLM_UPSTREAM_URL:-http://127.0.0.1:4000} (LiteLLM gateway)" ;;
   esac
   if [ -n "$(env_get "$ENV_FILE" ANTHROPIC_API_KEY)" ]; then ok "model credential: ANTHROPIC_API_KEY is set in .env"; else warn "model credential: ANTHROPIC_API_KEY is not in .env"; fi

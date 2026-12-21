@@ -33,3 +33,33 @@ test("agent draft survives a failed catalog request, an empty response and a suc
   await expect(name).toHaveValue("catalog-recovery");
   await expect(create).toBeEnabled();
 });
+
+test("reasoning choices come from the runtime and reset on a model change", async ({ page, baseURL }) => {
+  test.skip(!baseURL || !["localhost", "127.0.0.1"].includes(new URL(baseURL).hostname), "Requires a local admin dashboard");
+  const runtime = (id: string, levels: string[]) => ({
+    id, display_name: id, hint: "", available: true, default_model: "shared",
+    models: [
+      { id: "shared", display_name: "Shared", hint: "", effort_levels: levels },
+      { id: "plain", display_name: "Plain", hint: "", effort_levels: [] },
+    ],
+  });
+  await page.route("**/api/fluidbox/harnesses", route => route.fulfill({ json: {
+    harnesses: [runtime("codex", ["low", "high"]), runtime("pi", ["none", "medium"])],
+  } }));
+  await page.goto("/app");
+  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^(New|Create) agent$/ });
+  const model = dialog.getByRole("combobox", { name: "Model", exact: true });
+  const effort = dialog.getByRole("combobox", { name: "Reasoning effort" });
+  await expect(model.locator("option:checked")).toHaveText("Shared · codex");
+  await expect(effort.locator("option")).toHaveText(["Runtime default", "Low", "High"]);
+  await effort.selectOption("high");
+  await model.selectOption({ label: "Shared · pi" });
+  await expect(effort).toHaveValue("");
+  await expect(effort.locator("option")).toHaveText(["Runtime default", "None", "Medium"]);
+  await effort.selectOption("medium");
+  await dialog.getByRole("button", { name: "Configure tools and access" }).click();
+  await expect(effort).toHaveValue("medium");
+  await dialog.getByRole("button", { name: /Plain plain/ }).click();
+  await expect(effort).toHaveCount(0);
+});

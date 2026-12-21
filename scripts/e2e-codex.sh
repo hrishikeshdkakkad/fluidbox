@@ -7,7 +7,7 @@
 #           env-amendment reject — all crossing the real /permission gate.
 #   tier-1  no-model parity probes: harness validation + per-harness defaults;
 #           the facade's codex dialect (model pin, suffix allowlist); the gate's
-#           canonical Bash/MultiEdit verdicts + ReadOnly + digest-binding reuse.
+#           canonical Bash/MultiEdit verdicts, autonomy rewrite, and digest-binding reuse.
 #   tier-2  LIVE §12 demo (self-skips without OPENAI_API_KEY): claude + codex on
 #           the same event, both governed, both publishing.
 # Owns its control-plane lifecycle (restarts the server), like the failures suite.
@@ -32,9 +32,9 @@ mk_codex_agent() { # name -> agent json (harness=codex)
   curl -s -X POST -H "$H" -H 'content-type: application/json' \
     -d "{\"name\":\"$1\",\"harness\":\"codex\",\"policy\":\"default\"}" "$API/v1/agents"
 }
-new_codex_session() { # autonomy trust -> session id
+new_codex_session() { # autonomy -> session id
   curl -s -X POST -H "$H" -H 'content-type: application/json' \
-    -d "{\"agent\":\"codex-fixer\",\"task\":\"codex probe\",\"repo\":{\"kind\":\"none\"},\"autonomous\":$1,\"trust_tier\":\"$2\"}" \
+    -d "{\"agent\":\"codex-fixer\",\"task\":\"codex probe\",\"repo\":{\"kind\":\"none\"},\"autonomous\":$1}" \
     "$API/v1/sessions" | j "['session']['id']"
 }
 tok_for() { # session -> token. Read the token from the container env, then
@@ -78,7 +78,7 @@ BAD=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "$H" -H 'content-type: a
 # a codex session (autonomous) — the supervisor spawns codex, hits the model
 # facade (LiteLLM has no gpt key in tier-1 → the run fails at model time, but we
 # only need the launched session's token to probe the gate + facade).
-S=$(new_codex_session true trusted); read -r T TL <<<"$(tok_for "$S")"
+S=$(new_codex_session true); read -r T TL <<<"$(tok_for "$S")"
 [ -n "$T" ] && ok "codex sandbox launched; got session token" || { no "no codex session token"; }
 if [ -n "$T" ]; then
   # (tok_for already force-removed the container, so the real supervisor can't
@@ -106,18 +106,40 @@ if [ -n "$T" ]; then
   C=$(facade "$TL" "v1/responses" '{"model":"gpt-5.4-mini","previous_response_id":"resp_x","input":[]}'); [ "$C" = "422" ] && ok "facade codex: previous_response_id → 422 (stateless)" || no "stateless got $C"
 fi
 
-# ReadOnly trust tier (fork PR analog) — a fresh codex session frozen ReadOnly
-S2=$(new_codex_session true read_only); read -r T2 _ <<<"$(tok_for "$S2")"
+# Autonomous-run policy: an allowed command stays allowed while an action
+# requiring human approval is denied and records the reason in the ledger.
+S2=$(new_codex_session true); read -r T2 _ <<<"$(tok_for "$S2")"
 if [ -n "$T2" ]; then
-  D=$(perm "$T2" "$S2" '{"tool_call_id":"r1","tool":"Bash","input":{"command":"git diff","cwd":"/workspace"}}' | j "['decision']")
-  [ "$D" = "allow" ] && ok "ReadOnly: canonical Bash{git diff} → allow" || no "ReadOnly git diff got $D"
-  D=$(perm "$T2" "$S2" '{"tool_call_id":"r2","tool":"MultiEdit","input":{"edits":[{"file_path":"x"}]}}' | j "['decision']")
-  [ "$D" = "deny" ] && ok "ReadOnly: canonical MultiEdit → deny (trust tier)" || no "ReadOnly MultiEdit got $D"
+  D=$(perm "$T2" "$S2" '{"tool_call_id":"autonomy-read","tool":"Bash","input":{"command":"git diff","cwd":"/workspace"}}' | j "['decision']")
+  [ "$D" = "allow" ] && ok "autonomous run: canonical Bash{git diff} → allow" || no "autonomous git diff got $D"
+  D=$(perm "$T2" "$S2" '{"tool_call_id":"autonomy-edit","tool":"MultiEdit","input":{"edits":[{"file_path":"x"}]}}' | j "['decision']")
+  [ "$D" = "deny" ] && ok "autonomous run: approval-required MultiEdit → deny" || no "autonomous MultiEdit got $D"
+  if curl -fsS -H "$H" "$API/v1/sessions/$S2/events?limit=100" | python3 -c '
+import json, sys
+
+events = json.load(sys.stdin)["events"]
+decisions = [
+    event["payload"]["data"]
+    for event in events
+    if event["type"] == "tool.decision"
+    and event["payload"]["data"]["tool_call_id"] == "autonomy-edit"
+]
+if len(decisions) != 1:
+    sys.exit(1)
+decision = decisions[0]
+sys.exit(0 if (
+    decision["verdict"] == "deny"
+    and decision["source"] == "autonomy_rewrite"
+    and decision["original_verdict"] == "require_approval"
+    and decision["reason"] == "requires human approval; run is autonomous (policy fallback: deny)"
+) else 1)
+'; then
+    ok "ledger records that the autonomous run denied the required human approval"
+  else
+    no "ledger did not record the expected autonomy rewrite for MultiEdit"
+  fi
 else
-  # No else-guard here previously → a token-grab miss silently dropped both
-  # trust-tier assertions and the phase still printed "0 failed" (vacuous
-  # green in the default no-key path). Record a failure instead.
-  no "no ReadOnly codex session token — trust-tier probes could not run"
+  no "no autonomous Codex session token — governance probes could not run"
 fi
 
 # ═══ TIER 0 — protocol replay: real supervisor, fake codex, real gate ══════
@@ -127,7 +149,8 @@ bash "$(dirname "$0")/e2e-codex-replay.sh" "$SB" && ok "supervisor protocol-repl
 # ═══ TIER 2 — live §12 demo (self-skips without OPENAI_API_KEY) ═════════════
 say "TIER 2 — live codex run (§12)"
 if [ "${E2E_SKIP_LIVE:-0}" = "1" ] || [ -z "${OPENAI_API_KEY:-}" ]; then
-  ok "SKIP live tier — E2E_SKIP_LIVE=${E2E_SKIP_LIVE:-0} / OPENAI_API_KEY $([ -n "${OPENAI_API_KEY:-}" ] && echo set || echo unset) (live spend is opt-in by design)"
+  printf "  SKIP live tier — E2E_SKIP_LIVE=%s / OPENAI_API_KEY %s (live spend is opt-in)\n" \
+    "${E2E_SKIP_LIVE:-0}" "$([ -n "${OPENAI_API_KEY:-}" ] && echo set || echo unset)"
 else
   bash "$(dirname "$0")/e2e-codex-live.sh" && ok "live codex run completed + governed" || no "live codex run FAILED"
 fi
@@ -138,7 +161,7 @@ say "RESULT"
 # assertion line that gets accidentally dropped or skipped. It's a FLOOR (>=),
 # so adding assertions never trips it; it sits below the happy no-key count
 # (16) and above any token-miss remnant.
-EXPECTED_MIN=15
+EXPECTED_MIN=16
 ran=$((pass + fail))
 [ "$ran" -ge "$EXPECTED_MIN" ] && ok "assertion-count tripwire ($ran ran ≥ $EXPECTED_MIN)" \
   || no "only $ran assertions ran (< $EXPECTED_MIN) — silent shrinkage"

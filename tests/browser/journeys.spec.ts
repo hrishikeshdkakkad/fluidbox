@@ -25,6 +25,60 @@ test.describe("public site", () => {
     expect(hsts, "HSTS must be set on an origin that issues session cookies").toBeTruthy();
   });
 
+  test("the demo link leads to a playable surface with a recoverable failure", async ({ page }) => {
+    // Never fetch hosted media in this test. Exercise the browser's real
+    // media error event, including a second attempt through the retry button.
+    let attempts = 0;
+    await page.route("**/*.mp4*", route => {
+      attempts++;
+      return route.abort("failed");
+    });
+    await page.goto("/product");
+    await page.getByRole("link", { name: /Try the demo/i }).click();
+    await expect(page).toHaveURL(/\/#try-it$/);
+    const film = page.locator("#try-it");
+    await expect(film).toBeInViewport();
+    await film.getByRole("button", { name: /Play the product film/ }).click();
+    await expect(film.getByRole("alert")).toContainText("could not play");
+    const first = attempts;
+    expect(first).toBeGreaterThan(0);
+    await film.getByRole("button", { name: /Retry the product film/ }).click();
+    await expect.poll(() => attempts).toBeGreaterThan(first);
+    await expect(film.getByRole("alert")).toBeVisible();
+  });
+
+  test("docs search contains keyboard focus and announces an empty result", async ({ page }) => {
+    await page.goto("/docs");
+    const opener = page.getByRole("button", { name: /Search docs/ });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Search documentation" });
+    const input = dialog.getByRole("combobox");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(input).toBeFocused();
+    await input.fill("qauniqueunmatchedphrase");
+    const status = dialog.getByRole("status");
+    await expect(status).toHaveText(/No matches for/);
+    await expect(dialog.locator('[role="listbox"] [role="status"]')).toHaveCount(0);
+    await input.fill("getting started");
+    await expect(dialog.getByRole("option").first()).toBeVisible();
+    await expect(status).toBeEmpty();
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+  });
+
+  test("the recipe guide is published and narrow guides fit their viewport", async ({ page }) => {
+    const recipes = await page.goto("/docs/recipes");
+    expect(recipes?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(/recipe/i);
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.goto("/docs/getting-started");
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  });
+
   test("docs are reachable", async ({ page }) => {
     const res = await page.goto("/docs");
     expect(res?.status()).toBeLessThan(400);

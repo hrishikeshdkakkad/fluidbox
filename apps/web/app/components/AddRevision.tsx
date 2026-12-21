@@ -17,6 +17,7 @@ import {
 import { BundlePicker } from "./BundlePicker";
 import { RequirementsEditor } from "./RequirementsEditor";
 import { HarnessPicker } from "./HarnessPicker";
+import { EffortPicker } from "./RuntimePicker";
 import { useModelCatalog, modelsFor, defaultModelFor } from "../lib/harnesses";
 import { ModalShell } from "./bits";
 import { WorkspacePicker, WorkspaceDraft, specToDraft } from "./WorkspacePicker";
@@ -43,6 +44,7 @@ export function AddRevision({
   const { harnesses, loading: harnessesLoading, error: harnessesError, reload: reloadHarnesses } = useModelCatalog();
   const [harness, setHarness] = useState(current?.harness || "claude-agent-sdk");
   const [model, setModel] = useState(current?.model || "claude-haiku-4-5");
+  const searchOnly = harnesses.find(h => h.id === harness)?.search_only === true;
   const [systemPrompt, setSystemPrompt] = useState(current?.system_prompt || "");
   const [workspace, setWorkspace] = useState<WorkspaceDraft>(specToDraft(current?.default_workspace));
   const [pins, setPins] = useState<BundleRef[]>(current?.capability_bundles ?? []);
@@ -105,7 +107,11 @@ export function AddRevision({
   }, [effectivePolicyName]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState(current?.reasoning_effort ?? "");
+  const selected = modelsFor(harnesses, harness).find(m => m.id === model);
+  const unavailable = !selected || (!!reasoningEffort && !selected.effort_levels?.includes(reasoningEffort));
   const dirty =
+    reasoningEffort !== (current?.reasoning_effort ?? "") ||
     harness !== (current?.harness || "claude-agent-sdk") ||
     model !== (current?.model || "claude-haiku-4-5") ||
     systemPrompt !== (current?.system_prompt || "") ||
@@ -127,8 +133,8 @@ export function AddRevision({
       await apiPost(`/agents/${agentId}/revisions`, agentRevisionInput({
         baseRev: current?.rev ?? 0,
         harness,
-        model,
-        systemPrompt,
+        model, reasoningEffort,
+        systemPrompt: searchOnly ? "" : systemPrompt,
         baseSystemPrompt: current?.system_prompt ?? "",
         policy: policyName !== null && policyName !== currentPolicyName ? policyName : undefined,
         workspace,
@@ -165,6 +171,7 @@ export function AddRevision({
             value={harness}
             onChange={(h) => {
               setHarness(h);
+              setReasoningEffort("");
               setModel(defaultModelFor(harnesses, h)); // never carry a cross-harness model
             }}
           />
@@ -172,7 +179,8 @@ export function AddRevision({
       </div>
       <label className="field">
         <span className="lab">Model</span>
-        <select className="inp" value={model} onChange={(e) => setModel(e.target.value)}>
+        <select className="inp" value={model} onChange={(e) => { setModel(e.target.value); setReasoningEffort(""); }}>
+          {!selected && <option disabled value={model}>{model} (unavailable)</option>}
           {modelsFor(harnesses, harness).map((m) => (
             <option key={m.id} value={m.id}>
               {m.display_name}
@@ -180,7 +188,8 @@ export function AddRevision({
           ))}
         </select>
       </label>
-      <label className="field">
+      <EffortPicker harnesses={harnesses} harness={harness} model={model} value={reasoningEffort} onChange={setReasoningEffort} disabled={busy} />
+      {searchOnly ? <p className="note">This revision sends the task to Perplexity and clears system instructions. Use a scratch workspace without tools and a policy that permits WebSearch, such as web-search.</p> : <label className="field">
         <span className="lab">System prompt (optional)</span>
         <textarea
           className="inp"
@@ -188,7 +197,7 @@ export function AddRevision({
           value={systemPrompt}
           onChange={(e) => setSystemPrompt(e.target.value)}
         />
-      </label>
+      </label>}
       <div className="field">
         <label className="field">
           <span className="lab">Policy</span>
@@ -236,7 +245,7 @@ export function AddRevision({
       {err && <div role="alert" className="err">{err}</div>}
       <div className="spread" style={{ marginTop: 14 }}>
         <span className="helper">Inherits image · budgets.</span>
-        <button className="btn primary" onClick={submit} disabled={busy || harnessesLoading || !!harnessesError || selectedPolicyMissing}>
+        <button className="btn primary" onClick={submit} disabled={busy || unavailable || harnessesLoading || !!harnessesError || selectedPolicyMissing}>
           {busy ? "Appending…" : "Append revision"}
         </button>
       </div>

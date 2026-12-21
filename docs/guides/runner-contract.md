@@ -1,8 +1,7 @@
 # Building a harness
 
-A **harness** is an agent framework running inside a sandbox. fluidbox ships
-two — the Claude Agent SDK and Codex — and adding a third is a first-class
-extension point rather than a fork.
+A **harness** is a runtime inside a disposable sandbox. FluidBox ships
+the Claude Agent SDK, Codex, fx, Pi and the Perplexity Search SDK.
 
 You need two things:
 
@@ -17,7 +16,7 @@ a plugin SDK. There is no `Harness` trait. The seam is small on purpose.
 
 ## The contract
 
-Five endpoints. All on the `/internal` plane.
+These endpoints run on the `/internal` plane.
 
 | Call | Audience | Purpose |
 | --- | --- | --- |
@@ -28,10 +27,11 @@ Five endpoints. All on the `/internal` plane.
 | `POST /internal/sessions/{id}/result` | `control` | Report the final outcome |
 | `GET /internal/sessions/{id}/workspace` | `workspace` | Fetch the workspace archive |
 | `POST /internal/llm/{rest}` | `llm` | Model requests, via the facade |
+| `POST /internal/perplexity/sdk/search/web` | `tool` | Submit the frozen query through the WebSearch broker |
 
-### Four tokens, not one
+### Token audiences
 
-Your runner receives **four** audience-scoped tokens. Route each to the calls
+Each container receives only the tokens it needs. Route each to the calls
 above. A mismatch returns:
 
 ```json
@@ -47,10 +47,10 @@ timeline.
 On Kubernetes the four tokens arrive as one Secret with four keys, routed per
 container — the init container sees only the `workspace` key.
 
-**Delete the token from the environment before spawning any child process.**
-Both shipped runners do this. It does not cover a same-uid child reading
-`/proc/<pid>/environ` for the runner's *initial* environment; that is a
-disclosed limit, not a solved problem.
+**Keep the control credential out of child environments.** The entrypoint hands
+it to Node on a file descriptor before any agent process starts. This prevents
+passive reads through the initial environment. Same-UID access to process
+memory remains a separate sandbox limitation.
 
 ---
 
@@ -146,9 +146,14 @@ provider credential inside a sandbox.
 
 The facade validates the token, enforces the budget stop, swaps in the real
 upstream credential, forwards to the gateway, and tees the streamed response to
-meter usage. It dispatches on the run's harness, speaking the Anthropic
-Messages dialect or the OpenAI Responses dialect as appropriate — so if your
-harness speaks a third dialect, that is the file to extend.
+meter usage. Claude uses Anthropic Messages, Codex uses OpenAI Responses
+and both fx and Pi send Chat Completions with client-side functions. A pinned
+`FLUIDBOX_REASONING_EFFORT` also reaches the native SDK or CLI. The facade
+enforces it upstream. For fx and Pi, the frozen model selects the provider.
+Claude models use Anthropic Messages. OpenAI models with reasoning enabled
+use stateless Responses. The facade meters each original result and converts
+text and local tool calls into Chat events for the runner. The Perplexity
+runner uses the tool broker and receives no model token.
 
 Handle `429` (budget exhausted) by stopping cleanly and reporting a result.
 
@@ -191,7 +196,7 @@ not one that edits an existing one.
 ## Reuse what exists
 
 `images/runner-lib/` already implements the contract client plus the broker and
-sandbox gate shims, and both shipped runners share it. Start there rather than
+sandbox gate shims, shared by the shipped runners. Start there rather than
 reimplementing the HTTP layer — the audience routing, retry behaviour, and
 abort semantics are exactly the parts that are easy to get subtly wrong.
 

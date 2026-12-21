@@ -19,6 +19,7 @@ mod facade;
 mod github_app;
 mod governor;
 mod harness;
+mod health;
 mod internal;
 mod kms;
 mod ledger;
@@ -26,6 +27,7 @@ mod llm_keys;
 mod login;
 mod mcp_sse;
 mod metrics;
+mod model_catalog;
 mod netgrant;
 mod oauth;
 mod orchestrator;
@@ -36,6 +38,7 @@ mod reseal;
 mod run_service;
 mod scheduler;
 mod seal;
+mod shutdown;
 mod snapshots;
 mod sse;
 mod state;
@@ -51,7 +54,6 @@ use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use fluidbox_core::traits::ExecutionProvider;
 use state::{AppStateInner, ApprovalRegistry};
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 /// Select the execution backend from `FLUIDBOX_PROVIDER` (default `docker`).
@@ -207,6 +209,14 @@ async fn run() -> anyhow::Result<()> {
     workers::spawn_log_throttle_reporter(log.clone());
 
     let cfg = config::Config::from_env()?;
+    // Validate before opening the pool, including in the Helm migration job.
+    // Local identity-only fixtures retain the facade's explicit 503 behavior.
+    if matches!(cfg.provider.as_str(), "kubernetes" | "k8s")
+        && llm_keys::key_source(cfg.llm_key_mode, cfg.require_sso)
+            == llm_keys::KeySource::RefuseSsoShared
+    {
+        anyhow::bail!("FLUIDBOX_REQUIRE_SSO=1 on Kubernetes requires FLUIDBOX_LLM_KEY_MODE=tenant");
+    }
     std::fs::create_dir_all(&cfg.data_dir).ok();
 
     tracing::info!("connecting to the database");
@@ -495,6 +505,7 @@ async fn run() -> anyhow::Result<()> {
         redactor: fluidbox_core::event::Redactor::default(),
         provider,
         approvals: ApprovalRegistry::default(),
+        finalizer_drain: shutdown::FinalizerDrain::new(),
         events_tx,
         approvals_tx,
         // Plain client for operator-configured seams (GitHub, LLM) only.
@@ -503,6 +514,7 @@ async fn run() -> anyhow::Result<()> {
                 config::UPSTREAM_HTTP_TIMEOUT_SECS,
             ))
             .build()?,
+        catalog: Default::default(),
         identity_http,
         egress_http,
         egress_policy,
@@ -531,18 +543,9 @@ async fn run() -> anyhow::Result<()> {
         cfg,
     });
 
-    // Boot-time housekeeping + background workers.
-    workers::boot_orphan_sweep(state.clone()).await;
-    workers::spawn_all(state.clone());
-    if is_k8s {
-        workers::spawn_netpol_gate(state.clone());
-    }
-    deliveries::spawn_worker(state.clone());
-    scheduler::spawn_worker(state.clone());
-
     let public = Router::new()
-        .route("/health", get(api::health))
-        .route("/health/ready", get(api::health_ready))
+        .route("/health", get(health::live))
+        .route("/health/ready", get(health::ready))
         .route("/agents", get(api::list_agents).post(api::create_agent))
         .route("/agents/{id}", get(api::get_agent))
         .route("/agents/{id}/revisions", post(api::add_revision))
@@ -772,6 +775,10 @@ async fn run() -> anyhow::Result<()> {
         // Brokered tools (design §8.3 class 2): intent in, governed result
         // out; the sealed credential turns server-side.
         .route("/sessions/{id}/tools/call", post(internal::tool_call))
+        .route(
+            "/perplexity/sdk/search/web",
+            post(internal::perplexity::search),
+        )
         .route("/sessions/{id}/events", post(internal::events))
         .route("/sessions/{id}/heartbeat", post(internal::heartbeat))
         .route("/sessions/{id}/result", post(internal::result))
@@ -834,6 +841,15 @@ async fn run() -> anyhow::Result<()> {
 
     let public_listener = tokio::net::TcpListener::bind(&state.cfg.bind).await?;
     let internal_listener = tokio::net::TcpListener::bind(&state.cfg.internal_bind).await?;
+    let signals = shutdown::Signals::register()?;
+
+    // Boot-time housekeeping + background workers.
+    workers::spawn_all(state.clone());
+    if is_k8s {
+        workers::spawn_netpol_gate(state.clone());
+    }
+    deliveries::spawn_worker(state.clone());
+    scheduler::spawn_worker(state.clone());
 
     // Optional UNAUTHENTICATED metrics listener (Phase F, #34). Bound at boot so a
     // bad address fails boot (the established convention), then served on a
@@ -884,16 +900,14 @@ async fn run() -> anyhow::Result<()> {
     // socket peer uniformly (the internal plane never reads it, but the make
     // service is uniform and harmless) — the public login/audit path relies on it
     // as the authoritative client IP unless a trusted proxy is declared.
-    tokio::select! {
-        r = axum::serve(
-            public_listener,
-            public_app.into_make_service_with_connect_info::<SocketAddr>(),
-        ) => r?,
-        r = axum::serve(
-            internal_listener,
-            internal_app.into_make_service_with_connect_info::<SocketAddr>(),
-        ) => r?,
-    }
+    shutdown::serve(
+        (public_listener, public_app),
+        (internal_listener, internal_app),
+        signals.wait(),
+        shutdown::DRAIN_TIMEOUT,
+    )
+    .await?;
+    state.finalizer_drain.finish().await;
     Ok(())
 }
 

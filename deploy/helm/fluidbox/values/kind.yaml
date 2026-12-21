@@ -6,6 +6,9 @@ images:
   web: { repository: fluidbox-web, tag: dev, pullPolicy: IfNotPresent }
   sandboxRunner: fluidbox-sandbox-runner:dev
   codexRunner: fluidbox-codex-runner:dev
+  fxRunner: fluidbox-fx-runner:dev
+  piRunner: fluidbox-pi-runner:dev
+  perplexityRunner: fluidbox-perplexity-runner:dev
   collector: fluidbox-workspaced:dev
 server:
   archivePvc:

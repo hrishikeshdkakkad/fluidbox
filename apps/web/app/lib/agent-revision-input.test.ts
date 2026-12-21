@@ -19,6 +19,12 @@ const requirement = (slot: string): ConnectionRequirement => ({
 });
 
 describe("agent revisions", () => {
+  it("distinguishes inheritance, explicit no reasoning and resetting to the runtime default", () => {
+    expect(agentRevisionInput(defaults)).not.toHaveProperty("reasoning_effort");
+    expect(agentRevisionInput({ ...defaults, reasoningEffort: "none" }).reasoning_effort).toBe("none");
+    expect(agentRevisionInput({ ...defaults, reasoningEffort: "" }).reasoning_effort).toBe("");
+  });
+
   it("omits an unchanged prompt, replaces edited instructions and sends an explicit clear", () => {
     expect(agentRevisionInput(defaults)).not.toHaveProperty("system_prompt");
     expect(agentRevisionInput({ ...defaults, systemPrompt: " edited " }).system_prompt).toBe("edited");

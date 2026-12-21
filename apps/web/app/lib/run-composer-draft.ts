@@ -26,6 +26,7 @@ export interface RunComposerDraft {
   description: string;
   harness: string;
   model: string;
+  reasoningEffort?: string;
   systemPrompt: string;
   /** New-agent policy attachment (spec A); absent in pre-attachment drafts. */
   policyName?: string;
@@ -82,7 +83,7 @@ export function hasAgentDraft(draft: RunComposerDraft): boolean {
       ? draft.newAgentName.trim().length > 0 ||
         draft.description.trim().length > 0 ||
         draft.harness !== "claude-agent-sdk" ||
-        draft.model !== "claude-haiku-4-5" ||
+        draft.model !== "claude-haiku-4-5" || !!draft.reasoningEffort ||
         draft.systemPrompt.trim().length > 0 ||
         draft.workspace.mode !== "scratch" ||
         draft.pins.length > 0 ||
@@ -178,6 +179,9 @@ export function seedRunComposer(
 
   if (url.agentChoice && !options.agentOnly) initial.agentChoice = url.agentChoice;
   if (url.agent) initial.selectedAgentName = url.agent;
+  if ((url.harness && url.harness !== initial.harness) || (url.model && url.model !== initial.model)) {
+    initial.reasoningEffort = "";
+  }
   if (url.harness) initial.harness = url.harness;
   if (url.model) initial.model = url.model;
   if (url.policy) initial.policyName = url.policy;

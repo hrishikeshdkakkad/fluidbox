@@ -137,9 +137,13 @@ pub const TIER_DOCUMENTS: &[(&str, &str)] = &[
     ),
     ("standard", include_str!("../../../policies/standard.yaml")),
     ("governed", include_str!("../../../policies/governed.yaml")),
+    (
+        "web-search",
+        include_str!("../../../policies/web-search.yaml"),
+    ),
 ];
 
-/// Seed `default` plus the three tiers into ONE tenant.
+/// Seed the shipped policies into ONE tenant.
 ///
 /// A tenant with no policies is not merely empty — every run in it fails closed
 /// at `create_run`, where the policy is resolved (`run_service.rs`, before the

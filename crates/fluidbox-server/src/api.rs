@@ -327,23 +327,6 @@ pub(crate) async fn resolve_bundle_pins(
     Ok(serde_json::to_value(&refs)?)
 }
 
-// ─── Health ───────────────────────────────────────────────────────────────
-
-pub async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-pub async fn health_ready(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    sqlx::query("select 1").execute(&state.pool).await?;
-    let provider_ok = state.provider.healthcheck().await.is_ok();
-    Ok(Json(json!({
-        "status": "ready",
-        "db": true,
-        "provider": state.provider.runtime_name(),
-        "provider_ok": provider_ok,
-    })))
-}
-
 // ─── Agents & revisions ───────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -352,6 +335,7 @@ pub struct CreateAgent {
     pub description: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub policy: Option<String>,       // policy name
     pub runner_image: Option<String>, // defaults to configured sandbox image
@@ -403,75 +387,7 @@ fn requirements_json(reqs: Option<&Vec<ConnectionRequirement>>) -> ApiResult<Val
     }
 }
 
-/// Validate a harness id and return its (runner image, model) defaults.
-/// Unknown ids are a 422 — refused before anything persists.
-fn harness_defaults<'a>(
-    harness_id: &str,
-    cfg: &'a crate::config::Config,
-) -> Result<(&'a str, &'a str), ApiError> {
-    if !harness::is_known(harness_id) {
-        return Err(ApiError::UnprocessableEntity(format!(
-            "unknown harness '{harness_id}' (known: {})",
-            harness::KNOWN.join(", ")
-        )));
-    }
-    // The inherited default must be one the deployment SERVES: an agent
-    // created without an explicit model must not inherit a default the tenant
-    // key will 403 at its first model call.
-    match (
-        harness::default_runner_image(harness_id, cfg),
-        harness::servable_default_model(harness_id, cfg),
-    ) {
-        (Some(image), Some(model)) => Ok((image, model)),
-        _ => {
-            let known: Vec<&str> = harness::models(harness_id).iter().map(|m| m.id).collect();
-            Err(ApiError::UnprocessableEntity(format!(
-                "harness '{harness_id}' has no model this deployment serves (its models: {}); \
-                 widen llm.tenant.models and rotate the tenant key to enable it",
-                known.join(", ")
-            )))
-        }
-    }
-}
-
-/// Reject an EXPLICIT model that doesn't belong to the harness — a clean 422
-/// before anything persists, instead of a murky failure at the first model
-/// call. Inherited/default models are trusted (a shipped default is always a
-/// member of its list, pinned by a harness unit test).
-fn validate_model(
-    cfg: &crate::config::Config,
-    harness_id: &str,
-    model: &str,
-) -> Result<(), ApiError> {
-    if !harness::model_belongs(harness_id, model) {
-        let valid: Vec<&str> = harness::models(harness_id).iter().map(|m| m.id).collect();
-        return Err(ApiError::UnprocessableEntity(format!(
-            "model '{model}' is not valid for harness '{harness_id}' (valid: {})",
-            valid.join(", ")
-        )));
-    }
-    // Valid for the harness, but can THIS deployment serve it? In tenant key
-    // mode the answer is the allowlist the tenant's LiteLLM key was minted
-    // with; refusing here is a 422 before anything persists, instead of a 403
-    // at the first model call of an already-provisioned run.
-    if !harness::is_servable(cfg, model) {
-        let served: Vec<&str> = harness::servable_models(harness_id, cfg)
-            .iter()
-            .map(|m| m.id)
-            .collect();
-        return Err(ApiError::UnprocessableEntity(format!(
-            "model '{model}' is valid for harness '{harness_id}' but this deployment's LLM \
-             gateway does not serve it (served: {}); widen llm.tenant.models and rotate \
-             the tenant key to enable it",
-            if served.is_empty() {
-                "none".to_string()
-            } else {
-                served.join(", ")
-            }
-        )));
-    }
-    Ok(())
-}
+mod runtime;
 
 /// The deployment's RESOLVED network posture, asked of the provider rather
 /// than read from config — config says what was requested, the provider says
@@ -496,27 +412,21 @@ pub async fn list_harnesses(
     // provisioned. The catalog is where that gets caught instead. A harness
     // with no servable model is reported unavailable, and the dashboard hides
     // it rather than offering a run that cannot start.
-    let harnesses: Vec<Value> = harness::KNOWN
-        .iter()
-        .map(|&id| {
-            let models = harness::servable_models(id, &state.cfg);
-            json!({
-                "id": id,
-                "display_name": harness::display_name(id),
-                "hint": harness::hint(id),
-                "available": !models.is_empty(),
-                "default_model": harness::servable_default_model(id, &state.cfg),
-                "models": models
-                    .iter()
-                    .map(|m| json!({
-                        "id": m.id,
-                        "display_name": m.display_name,
-                        "hint": m.hint,
-                    }))
-                    .collect::<Vec<_>>(),
-            })
+    let state = &state;
+    let harnesses = futures::future::join_all(harness::KNOWN.iter().map(|&id| async move {
+        let catalog = crate::model_catalog::for_runtime(state, id).await;
+        json!({
+            "id": id,
+            "display_name": harness::display_name(id),
+            "hint": harness::hint(id),
+            "available": !catalog.models.is_empty(),
+            "search_only": id == harness::PERPLEXITY,
+            "default_model": catalog.default_model,
+            "model_source": catalog.source,
+            "models": catalog.models,
         })
-        .collect();
+    }))
+    .await;
     Ok(Json(json!({
         "harnesses": harnesses,
         "network": harnesses_network_block(state.provider.network_enforcer()),
@@ -581,13 +491,22 @@ pub async fn create_agent(
     validate_agent_name(&req.name)?;
 
     let harness_id = req.harness.as_deref().unwrap_or(harness::CLAUDE_AGENT_SDK);
-    let (default_image, default_model) = harness_defaults(harness_id, &state.cfg)?;
-    if let Some(m) = req.model.as_deref() {
-        validate_model(&state.cfg, harness_id, m)?;
-    }
+    let default_image = runtime::runner_image(harness_id, &state.cfg)?;
+    let catalog = crate::model_catalog::for_runtime(&state, harness_id).await;
+    let (model, reasoning_effort) = catalog.resolve(
+        harness_id,
+        req.model.as_deref(),
+        req.reasoning_effort.as_deref(),
+        None,
+    )?;
 
     let scope = principal.scope();
-    let policy_name = req.policy.as_deref().unwrap_or("default");
+    let fallback = if harness_id == harness::PERPLEXITY {
+        "web-search"
+    } else {
+        "default"
+    };
+    let policy_name = req.policy.as_deref().unwrap_or(fallback);
     let policy = fluidbox_db::get_policy_by_name(&state.pool, scope, policy_name)
         .await?
         .ok_or_else(|| ApiError::BadRequest(format!("unknown policy '{policy_name}'")))?;
@@ -605,6 +524,14 @@ pub async fn create_agent(
     };
     let requirements = requirements_json(req.connection_requirements.as_ref())?;
     let network = network_json(req.network.as_ref())?;
+    runtime::validate_search_settings(
+        harness_id,
+        req.system_prompt.as_deref(),
+        default_workspace.as_ref(),
+        &capability_pins,
+        &requirements,
+        network.as_ref(),
+    )?;
     let (agent, rev) = fluidbox_db::register_agent(
         &state.pool,
         scope,
@@ -613,7 +540,8 @@ pub async fn create_agent(
         fluidbox_db::NewAgentRevision {
             harness: harness_id,
             runner_image: req.runner_image.as_deref().unwrap_or(default_image),
-            model: req.model.as_deref().unwrap_or(default_model),
+            model,
+            reasoning_effort,
             system_prompt: req.system_prompt.as_deref(),
             policy_id: policy.id,
             budgets: &budgets,
@@ -677,6 +605,7 @@ pub struct AddRevision {
     pub base_rev: Option<i32>,
     pub harness: Option<String>,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub policy: Option<String>,
     pub runner_image: Option<String>,
@@ -730,10 +659,14 @@ pub async fn add_revision(
         .as_deref()
         .or(latest.as_ref().map(|r| r.harness.as_str()))
         .unwrap_or(harness::CLAUDE_AGENT_SDK);
-    let (default_image, default_model) = harness_defaults(harness_id, &state.cfg)?;
-    if let Some(m) = req.model.as_deref() {
-        validate_model(&state.cfg, harness_id, m)?;
-    }
+    let default_image = runtime::runner_image(harness_id, &state.cfg)?;
+    let catalog = crate::model_catalog::for_runtime(&state, harness_id).await;
+    let (model, reasoning_effort) = catalog.resolve(
+        harness_id,
+        req.model.as_deref(),
+        req.reasoning_effort.as_deref(),
+        latest.as_ref(),
+    )?;
     let harness_changed = latest
         .as_ref()
         .map(|r| r.harness != harness_id)
@@ -793,6 +726,18 @@ pub async fn add_revision(
         None => latest.as_ref().and_then(|r| r.network.clone()),
     };
 
+    let system_prompt = req
+        .system_prompt
+        .as_deref()
+        .or(latest.as_ref().and_then(|r| r.system_prompt.as_deref()));
+    runtime::validate_search_settings(
+        harness_id,
+        system_prompt,
+        default_workspace.as_ref(),
+        &capability_pins,
+        &requirements,
+        network.as_ref(),
+    )?;
     let result = fluidbox_db::append_agent_revision_if_current(
         &state.pool,
         scope,
@@ -806,16 +751,9 @@ pub async fn add_revision(
                 harness_changed,
                 default_image,
             ),
-            model: inherit_unless_switched(
-                req.model.as_deref(),
-                latest.as_ref().map(|r| r.model.as_str()),
-                harness_changed,
-                default_model,
-            ),
-            system_prompt: req
-                .system_prompt
-                .as_deref()
-                .or(latest.as_ref().and_then(|r| r.system_prompt.as_deref())),
+            model,
+            reasoning_effort,
+            system_prompt,
             policy_id,
             budgets: &budgets,
             default_workspace: default_workspace.as_ref(),

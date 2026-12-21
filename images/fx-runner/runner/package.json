@@ -1,0 +1,9 @@
+{
+  "name": "fluidbox-fx-runner",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "libfx": "0.0.21"
+  }
+}

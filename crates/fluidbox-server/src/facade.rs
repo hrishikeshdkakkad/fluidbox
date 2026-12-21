@@ -4,16 +4,17 @@
 //! endpoint authenticates the session, enforces the budget stop, validates
 //! the request against the FROZEN RunSpec (exact upstream suffix, model pin,
 //! client-executed tool types only, codex forced stateless), swaps in the
-//! real upstream credential, forwards to the gateway (LiteLLM or, in
-//! fallback, api.anthropic.com), and tees the SSE stream to meter usage into
-//! the ledger. Two dialects ride one route, dispatched on RunSpec.harness:
-//! `claude-agent-sdk` (Anthropic Messages) and `codex` (OpenAI Responses).
-//! Response bytes reach the runner verbatim; request bytes are RE-SERIALIZED
-//! from the validated body for BOTH dialects (so what we validated is exactly
+//! real upstream credential and meters provider usage before translation.
+//! Claude uses Messages and Codex uses Responses. fx and Pi speak Chat
+//! Completions to the facade, which translates Claude turns to Messages
+//! and OpenAI reasoning turns to stateless Responses.
+//! All outgoing requests are re-serialized
+//! from the validated body for all dialects (so what we validated is exactly
 //! what we forward — no duplicate-key differential), with codex additionally
 //! forced stateless (`store=false`).
 
 use crate::error::{ApiError, ApiResult};
+#[cfg(test)]
 use crate::harness;
 use crate::ledger;
 use crate::llm_keys;
@@ -31,147 +32,11 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dialect {
-    Anthropic,
-    OpenAi,
-}
-
-fn dialect_for(harness_id: &str) -> Option<Dialect> {
-    match harness_id {
-        harness::CLAUDE_AGENT_SDK => Some(Dialect::Anthropic),
-        harness::CODEX => Some(Dialect::OpenAi),
-        _ => None,
-    }
-}
-
-/// Error-shape hint for exits that fire BEFORE the session's dialect is
-/// resolved (terminal-session, unknown-harness): the requested suffix is
-/// enough — only codex uses v1/responses. Auth/lookup failures upstream of
-/// this still use the generic envelope (a runner that can't authenticate
-/// never gets far enough for the shape to matter).
-fn shape_hint(rest: &str) -> Dialect {
-    if rest == "v1/responses" {
-        Dialect::OpenAi
-    } else {
-        Dialect::Anthropic
-    }
-}
-
-/// Exact upstream suffix allowlist per dialect. The matched CONSTANT (never
-/// the caller's string) builds the upstream URL, so percent-encoded slashes
-/// or any other smuggling in `{*rest}` cannot reach the master-keyed
-/// gateway: anything that doesn't decode to exactly an allowlisted suffix
-/// is refused. This closes the pre-existing verbatim-suffix proxy hole.
-fn resolve_suffix(dialect: Dialect, rest: &str) -> Option<&'static str> {
-    match dialect {
-        Dialect::Anthropic => match rest {
-            // The Agent SDK appends /v1/messages to ANTHROPIC_BASE_URL;
-            // empty is the defensive legacy mapping.
-            "" | "v1/messages" => Some("v1/messages"),
-            "v1/messages/count_tokens" => Some("v1/messages/count_tokens"),
-            _ => None,
-        },
-        Dialect::OpenAi => match rest {
-            "v1/responses" => Some("v1/responses"),
-            _ => None,
-        },
-    }
-}
-
-/// Dialect-shaped error body: the runner-side SDK/binary parses these, so
-/// each dialect gets its native error envelope.
-fn dialect_error(dialect: Dialect, status: StatusCode, message: &str) -> Response {
-    let body = match dialect {
-        Dialect::Anthropic => json!({
-            "type": "error",
-            "error": { "type": "invalid_request_error", "message": message }
-        }),
-        Dialect::OpenAi => json!({
-            "error": {
-                "message": message,
-                "type": "invalid_request_error",
-                "param": null,
-                "code": null
-            }
-        }),
-    };
-    Response::builder()
-        .status(status)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-/// Forward an upstream response we had to BUFFER (the tenant-key rejection
-/// classifier reads the body before deciding). Same shape the non-streaming path
-/// forwards with: verbatim status + bytes, `application/json`. Used only for
-/// small auth-error bodies — never a stream.
-fn forward_buffered(status: reqwest::StatusCode, body: axum::body::Bytes) -> Response {
-    Response::builder()
-        .status(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::UNAUTHORIZED))
-        .header("content-type", "application/json")
-        .body(Body::from(body))
-        .unwrap()
-}
-
-/// A 503 facade refusal carrying a STABLE machine-readable `code`
-/// (`tenant_llm_key_unavailable` / `tenant_llm_keys_required`), dialect-shaped so
-/// the runner SDK still parses it. The code rides the dialect's machine-readable
-/// slot (Anthropic `error.type`, OpenAI `error.code`) AND the message, so a
-/// consumer keys on it regardless of dialect. This is the D7 fail-closed exit: a
-/// tenant-key resolution failure, or the forbidden SSO+shared posture, stops the
-/// call cold — NEVER a fallback to the shared/master key.
-fn facade_refusal(dialect: Dialect, code: &str, message: &str) -> Response {
-    let full = format!("{message} ({code})");
-    let body = match dialect {
-        Dialect::Anthropic => json!({
-            "type": "error",
-            "error": { "type": code, "message": full }
-        }),
-        Dialect::OpenAi => json!({
-            "error": {
-                "message": full,
-                "type": "invalid_request_error",
-                "param": null,
-                "code": code
-            }
-        }),
-    };
-    Response::builder()
-        .status(StatusCode::SERVICE_UNAVAILABLE)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-/// A 429 reservation refusal, dialect-shaped like [`facade_refusal`] so the runner
-/// SDK parses it and (correctly) retries with backoff. This is the ADDITIVE Gap-14
-/// exit: it means "not right now — other requests on this run have the remaining
-/// budget booked", never "this run is over". The terminal budget verdict keeps its
-/// own pre-existing 400 wording and its `BudgetExceeded` ledger event.
-fn reservation_refusal(dialect: Dialect, code: &str, message: &str) -> Response {
-    let full = format!("{message} ({code})");
-    let body = match dialect {
-        Dialect::Anthropic => json!({
-            "type": "error",
-            "error": { "type": code, "message": full }
-        }),
-        Dialect::OpenAi => json!({
-            "error": {
-                "message": full,
-                "type": "rate_limit_error",
-                "param": null,
-                "code": code
-            }
-        }),
-    };
-    Response::builder()
-        .status(StatusCode::TOO_MANY_REQUESTS)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
+mod anthropic_chat;
+mod dialect;
+mod reasoning;
+use dialect::*;
+use reasoning::pin_effort;
 
 // ─── Gap 14: conservative per-request budget reservations ──────────────────
 
@@ -268,6 +133,7 @@ fn conservative_reservation(
     let declared = match dialect {
         Dialect::Anthropic => parsed.get("max_tokens"),
         Dialect::OpenAi => parsed.get("max_output_tokens"),
+        Dialect::Chat => parsed.get("max_completion_tokens"),
     }
     .and_then(|v| v.as_u64())
     .filter(|n| *n > 0)
@@ -380,6 +246,7 @@ fn is_client_tool(dialect: Dialect, tool: &Value) -> bool {
         // Anthropic client tools carry no type or "custom"; anything
         // versioned ("web_search_20250305", …) is server-executed.
         Dialect::Anthropic => matches!(ty, None | Some("custom")),
+        Dialect::Chat => ty == Some("function") && tool["function"].is_object(),
         // Codex's real tools (exec/shell, apply_patch, view_image, plan,
         // goals) are "function" / "custom"; it ALSO bundles "web_search"
         // (server-executed) into every request by construction.
@@ -432,7 +299,38 @@ fn validate_body(
     // Anthropic: a server-executed tool is misconfiguration (the Agent SDK
     // never sends one unless explicitly asked) — reject LOUD. Codex: don't
     // reject here; strip_server_tools sanitizes below.
-    if dialect == Dialect::Anthropic {
+    if dialect == Dialect::Chat {
+        // fx and Pi send only text and host-side functions. In particular never
+        // forward gateway routing overrides, URL inputs, or web_search_options.
+        let allowed = [
+            "model",
+            "stream",
+            "stream_options",
+            "messages",
+            "tools",
+            "max_completion_tokens",
+        ];
+        let valid = parsed
+            .as_object()
+            .is_some_and(|obj| obj.keys().all(|k| allowed.contains(&k.as_str())))
+            && parsed["messages"].as_array().is_some_and(|ms| {
+                !ms.is_empty()
+                    && ms.iter().all(|m| {
+                        m.is_object() && (m["content"].is_string() || m["content"].is_null())
+                    })
+            })
+            && parsed.get("tools").is_none_or(Value::is_array)
+            && parsed["max_completion_tokens"]
+                .as_u64()
+                .is_some_and(|n| (1..=8192).contains(&n));
+        if !valid {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported chat request".into(),
+            ));
+        }
+    }
+    if matches!(dialect, Dialect::Anthropic | Dialect::Chat) {
         if let Some(tools) = parsed.get("tools").and_then(|t| t.as_array()) {
             for t in tools {
                 if !is_client_tool(dialect, t) {
@@ -528,7 +426,7 @@ async fn send_upstream(
             if let Some(b) = headers.get("anthropic-beta").and_then(|h| h.to_str().ok()) {
                 req = req.header("anthropic-beta", b);
             }
-            if state.cfg.llm_upstream_is_anthropic {
+            if upstream.starts_with("https://api.anthropic.com/") {
                 req = req.header("x-api-key", upstream_key);
             } else {
                 req = req
@@ -536,7 +434,7 @@ async fn send_upstream(
                     .header("x-api-key", upstream_key);
             }
         }
-        Dialect::OpenAi => {
+        Dialect::OpenAi | Dialect::Chat => {
             // Bearer only — the OpenAI dialect never sees x-api-key.
             req = req.header("authorization", format!("Bearer {upstream_key}"));
         }
@@ -621,15 +519,14 @@ pub async fn messages(
         ));
     };
 
-    // Deployment sanity: the direct-Anthropic fallback upstream cannot serve
-    // the OpenAI Responses dialect.
-    if dialect == Dialect::OpenAi && state.cfg.llm_upstream_is_anthropic {
+    let claude = crate::model_catalog::uses_anthropic(&run_spec.harness, &run_spec.model);
+    let Some(route) = crate::model_catalog::route(&state.cfg, claude) else {
         return Ok(dialect_error(
             dialect,
             StatusCode::BAD_GATEWAY,
-            "this deployment's LLM upstream is direct-Anthropic; codex runs need the gateway",
+            "no upstream configured for this runtime",
         ));
-    }
+    };
 
     // Budget stop (pre-proxy, dialect-shaped): cost, then tokens summed
     // across ALL categories — uncached input, output, cache reads, cache
@@ -701,17 +598,9 @@ pub async fn messages(
         return Ok(dialect_error(dialect, status, &msg));
     }
 
-    // Forward the RE-SERIALIZED validated body for BOTH dialects, never the
-    // raw request bytes. Validating a parsed Value while forwarding raw bytes
-    // opens a duplicate-key differential: a body like {"model":A,"model":B}
-    // passes the model/tool screen under serde's last-wins read while an
-    // upstream parser might honor the other occurrence — bypassing the model
-    // pin and server-tool rejection. Re-serializing guarantees "what we
-    // validated" == "what we forward". Codex is additionally forced stateless
-    // AND has its server-executed tools stripped (it bundles web_search /
-    // tool_search into EVERY request by construction; stripping keeps codex
-    // working while removing the ungoverned upstream capability — rejecting
-    // would break every codex turn).
+    // Serialize only the validated object to avoid duplicate-key discrepancies.
+    // Codex includes upstream search tools by default. Remove them here so
+    // tool execution stays in the sandbox.
     if dialect == Dialect::OpenAi {
         if let Some(obj) = parsed.as_object_mut() {
             obj.insert("store".into(), json!(false));
@@ -724,15 +613,52 @@ pub async fn messages(
             );
         }
     }
+
+    let mut wire = dialect;
+    let mut suffix = suffix;
+    if dialect == Dialect::Chat && claude {
+        let Some(request) = anthropic_chat::request(&parsed, run_spec.reasoning_effort.as_deref())
+        else {
+            return Ok(dialect_error(
+                dialect,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid chat tool history",
+            ));
+        };
+        parsed = request;
+        wire = Dialect::Anthropic;
+        suffix = "v1/messages";
+    } else if dialect == Dialect::Chat {
+        let level = run_spec.reasoning_effort.as_deref().unwrap_or("none");
+        if level == "none" {
+            parsed["store"] = json!(false);
+            parsed["stream"] = json!(true);
+            parsed["stream_options"] = json!({"include_usage":true});
+            if run_spec.reasoning_effort.is_some() || run_spec.model.starts_with("gpt-5.6-") {
+                pin_effort(dialect, suffix, &mut parsed, level);
+            }
+        } else {
+            let Some(request) = reasoning::request(&parsed, level) else {
+                return Ok(dialect_error(
+                    dialect,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid chat tool history",
+                ));
+            };
+            parsed = request;
+            wire = Dialect::OpenAi;
+            suffix = "v1/responses";
+        }
+    } else if let Some(level) = &run_spec.reasoning_effort {
+        pin_effort(dialect, suffix, &mut parsed, level);
+    }
+    let translate = wire != dialect;
+    let headers = if translate { HeaderMap::new() } else { headers };
     let upstream_body: axum::body::Bytes = serde_json::to_vec(&parsed)
         .map_err(|e| ApiError::Internal(format!("body reserialize: {e}")))?
         .into();
 
-    let upstream = format!(
-        "{}/{}",
-        state.cfg.llm_upstream_url.trim_end_matches('/'),
-        suffix
-    );
+    let upstream = format!("{}/{}", route.url, suffix);
 
     // ─── Gap 14: book the conservative reservation ─────────────────────────
     //
@@ -785,7 +711,7 @@ pub async fn messages(
     //                                            (design :1122; source-guarded)
     let request_id = Uuid::now_v7();
     let (reserved_tokens, reserved_cost) =
-        conservative_reservation(dialect, &parsed, upstream_body.len(), &run_spec.model);
+        conservative_reservation(wire, &parsed, upstream_body.len(), &run_spec.model);
     match fluidbox_db::reserve_llm_budget(
         &state.pool,
         scope,
@@ -847,7 +773,7 @@ pub async fn messages(
     // key as a fallback.
     let key_source = llm_keys::key_source(state.cfg.llm_key_mode, state.cfg.require_sso);
     let upstream_key: String = match key_source {
-        llm_keys::KeySource::Shared => state.cfg.llm_upstream_key.clone(),
+        llm_keys::KeySource::Shared => route.key.to_owned(),
         llm_keys::KeySource::Tenant => {
             match llm_keys::ensure_tenant_key(&state, sess_auth.tenant_id).await {
                 Ok(k) => k,
@@ -881,7 +807,7 @@ pub async fn messages(
 
     let mut resp = match send_upstream(
         &state,
-        dialect,
+        wire,
         &upstream,
         &headers,
         upstream_body.clone(),
@@ -973,7 +899,7 @@ pub async fn messages(
         // The replay rides the SAME `request_id` — no second reservation, and its
         // reconcile lands under the one external_id, so the exactly-once retry can
         // neither double-book nor double-charge.
-        match send_upstream(&state, dialect, &upstream, &headers, upstream_body, &fresh).await {
+        match send_upstream(&state, wire, &upstream, &headers, upstream_body, &fresh).await {
             Ok(r) => resp = r,
             Err(e) => {
                 // R7: same connect-only proof rule as R3.
@@ -1018,10 +944,13 @@ pub async fn messages(
         };
         // R10 (usage parsed → reconcile) / R11 (no usage → retain).
         if status.is_success() {
-            if let Some(usage) = parse_usage_json(dialect, &bytes) {
+            if let Some(usage) = parse_usage_json(wire, &bytes) {
                 reconcile_reservation(&state, scope, session_id, &model_hint, usage, request_id)
                     .await;
             }
+        }
+        if translate && status.is_success() {
+            return Ok(reasoning::response(wire, &bytes));
         }
         let mut builder = Response::builder().status(status);
         builder = builder.header("content-type", "application/json");
@@ -1229,7 +1158,7 @@ fn parse_usage_json(dialect: Dialect, body: &[u8]) -> Option<UsageDelta> {
     let u = v.get("usage")?;
     Some(match dialect {
         Dialect::Anthropic => anthropic_usage_from_value(u),
-        Dialect::OpenAi => openai_usage_from_value(u),
+        Dialect::OpenAi | Dialect::Chat => openai_usage_from_value(u),
     })
 }
 
@@ -1315,12 +1244,14 @@ impl SseLineDecoder {
 enum Meter {
     Anthropic(AnthropicAccumulator),
     OpenAi(OpenAiAccumulator),
+    Chat(OpenAiAccumulator),
 }
 
 impl Meter {
     fn for_dialect(dialect: Dialect) -> Self {
         match dialect {
             Dialect::Anthropic => Meter::Anthropic(AnthropicAccumulator::default()),
+            Dialect::Chat => Meter::Chat(OpenAiAccumulator::default()),
             Dialect::OpenAi => Meter::OpenAi(OpenAiAccumulator::default()),
         }
     }
@@ -1339,20 +1270,26 @@ impl Meter {
         match self {
             Meter::Anthropic(a) => a.on_event(&v),
             Meter::OpenAi(o) => o.on_event(&v),
+            Meter::Chat(o) => {
+                if v["usage"].is_object() {
+                    o.delta = openai_usage_from_value(&v["usage"]);
+                    o.seen = true;
+                }
+            }
         }
     }
 
     fn any(&self) -> bool {
         match self {
             Meter::Anthropic(a) => a.seen,
-            Meter::OpenAi(o) => o.seen,
+            Meter::OpenAi(o) | Meter::Chat(o) => o.seen,
         }
     }
 
     fn into_delta(self) -> UsageDelta {
         match self {
             Meter::Anthropic(a) => a.into_delta(),
-            Meter::OpenAi(o) => o.delta,
+            Meter::OpenAi(o) | Meter::Chat(o) => o.delta,
         }
     }
 }
@@ -1437,6 +1374,69 @@ impl OpenAiAccumulator {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pinned_effort_uses_the_dialect_and_preserves_sdk_fields() {
+        let mut body = json!({"reasoning":{"summary":"auto","effort":"high"}});
+        pin_effort(Dialect::OpenAi, "v1/responses", &mut body, "low");
+        assert_eq!(body, json!({"reasoning":{"summary":"auto","effort":"low"}}));
+        let mut body = json!({});
+        pin_effort(
+            Dialect::Anthropic,
+            "v1/messages/count_tokens",
+            &mut body,
+            "high",
+        );
+        assert_eq!(body, json!({}));
+        pin_effort(Dialect::Anthropic, "v1/messages", &mut body, "high");
+        assert_eq!(body, json!({"output_config":{"effort":"high"}}));
+        let mut body = json!({});
+        pin_effort(Dialect::Chat, "v1/chat/completions", &mut body, "none");
+        assert_eq!(body, json!({"reasoning_effort":"none"}));
+    }
+
+    #[test]
+    fn fx_and_pi_are_pinned_to_text_chat_with_local_tools_and_meters_final_usage() {
+        let d = dialect_for(harness::FX).unwrap();
+        assert_eq!(dialect_for(harness::PI), Some(d));
+        assert_eq!(dialect_for(harness::PERPLEXITY), None);
+        assert_eq!(
+            resolve_suffix(d, "v1/chat/completions"),
+            Some("v1/chat/completions")
+        );
+        assert_eq!(resolve_suffix(d, "v1/responses"), None);
+        assert_eq!(resolve_suffix(Dialect::OpenAi, "v1/chat/completions"), None);
+        let mut body = json!({"model":"gpt-5.4-mini","messages":[{"role":"user","content":"test"}],
+            "max_completion_tokens":4096, "tools":[{"type":"function","function":{"name":"Read"}}]});
+        assert!(validate_body(d, "gpt-5.4-mini", &body).is_ok());
+        assert!(validate_body(d, "gpt-5.4", &body).is_err());
+        for key in [
+            "web_search_options",
+            "api_base",
+            "previous_response_id",
+            "n",
+        ] {
+            let mut invalid = body.clone();
+            invalid[key] = json!(1);
+            assert!(validate_body(d, "gpt-5.4-mini", &invalid).is_err());
+        }
+        body["tools"][0]["type"] = json!("web_search");
+        assert!(validate_body(d, "gpt-5.4-mini", &body).is_err());
+        let mut meter = Meter::for_dialect(d);
+        meter.on_line(r#"data: {"usage":null}"#);
+        assert!(!meter.any());
+        meter.on_line(r#"data: {"choices":[],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens":4}}"#);
+        assert!(meter.any());
+        let usage = meter.into_delta();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens
+            ),
+            (7, 3, 4)
+        );
+    }
+
     #[tokio::test]
     async fn facade_refusal_is_503_with_machine_code_per_dialect() {
         // Both D7 refusal codes, both dialects: status 503, code in the dialect's
@@ -1456,7 +1456,7 @@ mod tests {
                     assert_eq!(v["type"], "error");
                     assert_eq!(v["error"]["type"], code);
                 }
-                Dialect::OpenAi => {
+                Dialect::OpenAi | Dialect::Chat => {
                     assert_eq!(v["error"]["code"], code);
                 }
             }
@@ -1483,7 +1483,7 @@ mod tests {
             let v: Value = serde_json::from_slice(&bytes).unwrap();
             match dialect {
                 Dialect::Anthropic => assert_eq!(v["error"]["type"], code),
-                Dialect::OpenAi => {
+                Dialect::OpenAi | Dialect::Chat => {
                     assert_eq!(v["error"]["code"], code);
                     assert_eq!(v["error"]["type"], "rate_limit_error");
                 }

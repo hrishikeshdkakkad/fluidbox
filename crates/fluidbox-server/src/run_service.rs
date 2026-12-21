@@ -214,6 +214,15 @@ pub async fn create_run(
         )));
     }
 
+    crate::model_catalog::for_runtime(state, &rev.harness)
+        .await
+        .resolve(
+            &rev.harness,
+            Some(&rev.model),
+            rev.reasoning_effort.as_deref(),
+            None,
+        )?;
+
     let policy_row = fluidbox_db::get_policy(&state.pool, scope, rev.policy_id)
         .await?
         .ok_or_else(|| ApiError::Internal("revision policy missing".into()))?;
@@ -334,6 +343,11 @@ pub async fn create_run(
         .map_err(|e| ApiError::Internal(format!("bad stored default workspace: {e}")))?;
     // Mutable: binding resolution stamps the `workspace_fetch` binding id in.
     let mut workspace = WorkspaceSpec::resolve(req.explicit_workspace, revision_default);
+    if rev.harness == crate::harness::PERPLEXITY && !matches!(workspace, WorkspaceSpec::Scratch) {
+        return Err(ApiError::UnprocessableEntity(
+            "Perplexity Search only supports scratch workspaces".into(),
+        ));
+    }
     // Re-gate the EFFECTIVE workspace (see `CreateRun::local_path_authority`):
     // the explicit input was authorized by the caller, but the revision-default
     // fallback was not — and a stored local_copy default must never materialize
@@ -496,6 +510,7 @@ pub async fn create_run(
         harness: rev.harness.clone(),
         runner_image: rev.runner_image.clone(),
         model: rev.model.clone(),
+        reasoning_effort: rev.reasoning_effort.clone(),
         system_prompt: rev.system_prompt.clone(),
         task: req.task.clone(),
         workspace: workspace.clone(),

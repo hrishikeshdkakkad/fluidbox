@@ -6,6 +6,7 @@ export function agentRevisionInput({
   baseRev,
   harness,
   model,
+  reasoningEffort,
   systemPrompt,
   baseSystemPrompt,
   policy,
@@ -17,6 +18,7 @@ export function agentRevisionInput({
   baseRev: number;
   harness: string;
   model: string;
+  reasoningEffort?: string;
   systemPrompt: string;
   baseSystemPrompt: string;
   policy?: string;
@@ -29,6 +31,7 @@ export function agentRevisionInput({
     base_rev: baseRev,
     harness,
     model,
+    ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
     // An empty string clears the instructions; an omitted value inherits them.
     ...(systemPrompt === baseSystemPrompt ? {} : { system_prompt: systemPrompt.trim() }),
     ...(policy === undefined ? {} : { policy }),

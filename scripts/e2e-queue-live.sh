@@ -179,7 +179,8 @@ SERVER_ENV=(
   FLUIDBOX_QUEUE_MAX_WAIT_SECS=3600
   LITELLM_MASTER_KEY="queue-live-unused-no-model-calls"
   LLM_UPSTREAM_URL="http://127.0.0.1:9"
-  RUST_LOG="${RUST_LOG:-info}"
+  FLUIDBOX_LOG_FORMAT=json
+  RUST_LOG=info
 )
 [ -n "${DOCKER_HOST:-}" ] && SERVER_ENV+=(DOCKER_HOST="$DOCKER_HOST")
 [ -n "${LANG:-}" ] && SERVER_ENV+=(LANG="$LANG")
@@ -196,14 +197,14 @@ for _ in $(seq 1 120); do
   sleep 0.5
 done
 [ -n "$HEALTHY" ] || { no "control plane never became healthy"; tail -20 "$WORK/server.log"; exit 1; }
-grep -q "run admission: ENABLED" "$WORK/server.log" \
+python3 "$ROOT/scripts/queue_boot.py" "$WORK/server.log" '{"queueing":true,"max_concurrent_runs":1,"max_depth":2}' \
   && ok "control plane up with admission enabled (cap 1, depth 2)" \
   || no "boot did not announce admission"
 # Assert the isolation rather than trusting it: the provider is the variable
 # this phase would be silently wrong about if the repository `.env` leaked back
 # in (a kubernetes provider would make every container assertion below fail for
 # an unrelated reason, or pass against a cluster nobody meant to touch).
-grep -qE "execution provider: docker|provider 'docker'" "$WORK/server.log" \
+python3 "$ROOT/scripts/queue_boot.py" "$WORK/server.log" '{"msg":"execution provider selected","provider":"docker"}' \
   && ok "…on the docker provider (the repository .env did not leak in)" \
   || no "the server did not boot on the docker provider — see $WORK/server.log"
 

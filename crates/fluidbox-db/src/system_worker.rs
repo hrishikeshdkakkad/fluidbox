@@ -433,6 +433,9 @@ pub async fn expired_pending_approvals(
         "select s.tenant_id, a.id, a.session_id, a.tool_call_id, a.tool
            from approvals a join sessions s on s.id = a.session_id
           where a.status = 'pending' and a.expires_at < now()
+            and s.status in ('created', 'provisioning', 'initializing', 'running',
+                             'awaiting_approval', 'awaiting_authorization')
+            and not exists (select 1 from session_finalizations f where f.session_id = s.id)
           order by a.expires_at limit $1",
     )
     .bind(limit)
@@ -902,6 +905,7 @@ pub struct DispatchOutcome {
 pub async fn dispatch_claim(
     pool: &PgPool,
     cap: i64,
+    max_wait_secs: i64,
     batch: i64,
     owner: Uuid,
     lease_ttl_secs: i64,
@@ -959,10 +963,14 @@ pub async fn dispatch_claim(
     // No status write: `run()` stays the single writer of queued →
     // provisioning. It re-acquires this same lease as the same owner (no epoch
     // bump) and then transitions under the fence.
+    // The expiry worker can be a sweep behind. Do not admit expired work
+    // during that gap, even if capacity becomes available first. Apply the
+    // queued_at cut-off before LIMIT so fresh work can use the free slot.
     let claimed: Vec<ClaimedRun> = sqlx::query_as(
         "with picks as (
              select id from sessions
               where status = 'queued'
+                and (queued_at is null or queued_at >= statement_timestamp() - make_interval(secs => $4))
                 and (dispatch_after is null or dispatch_after <= now())
                 and (orchestrator_owner_id is null
                      or orchestrator_lease_until is null
@@ -985,6 +993,7 @@ pub async fn dispatch_claim(
     .bind(headroom.min(batch))
     .bind(owner)
     .bind(lease_ttl_secs.max(1) as f64)
+    .bind(max_wait_secs.max(0) as f64)
     .fetch_all(&mut *tx)
     .await?;
 

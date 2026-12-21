@@ -34,6 +34,7 @@
 #       instead of failing the run
 #   P4  age expiry: a run that waits past the bound fails with an explained
 #       reason, and its ledger says so
+#   P5  restart during cancellation: serve requests while resuming the claim
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -90,7 +91,7 @@ start_server() { # env assignments as "K=V" args
       FLUIDBOX_BIND="127.0.0.1:$PORT" \
       FLUIDBOX_INTERNAL_BIND="127.0.0.1:$INTERNAL_PORT" \
       FLUIDBOX_ADMIN_TOKEN="$TOKEN" \
-      FLUIDBOX_PROVIDER=null \
+      FLUIDBOX_LOG_FORMAT=json RUST_LOG=info FLUIDBOX_PROVIDER=null \
       FLUIDBOX_DATA_DIR="$DATA_DIR" \
       LITELLM_MASTER_KEY=queue-e2e-unused-no-model-call-is-possible \
       "$@" \
@@ -163,9 +164,9 @@ ok "server built with the test-provider feature (NullProvider available)"
 # other phase can catch, because every other phase turns the feature ON.
 say "P0 — inert by default: the feature off changes nothing"
 start_server || exit 1
-grep -q "run admission: off" "$DATA_DIR/server.log" \
+python3 scripts/queue_boot.py "$DATA_DIR/server.log" '{"queueing":false}' \
   && ok "boot reports admission off" \
-  || no "boot did not report admission off: $(grep -o 'run admission:.*' "$DATA_DIR/server.log" | head -1)"
+  || no "boot did not report queueing=false"
 resolve_agent
 [ -n "$AGENT" ] && ok "agent '$AGENT' available" || no "no agent resolved"
 
@@ -204,7 +205,7 @@ curl -s -o /dev/null -X POST -H "$H" "$API/v1/sessions/$Z/cancel"
 say "P1 — cap 1: one runs, the rest queue FIFO"
 reset_db || exit 1
 start_server FLUIDBOX_MAX_CONCURRENT_RUNS=1 FLUIDBOX_QUEUE_MAX_DEPTH=50 || exit 1
-grep -q "run admission: ENABLED" "$DATA_DIR/server.log" \
+python3 scripts/queue_boot.py "$DATA_DIR/server.log" '{"queueing":true,"max_concurrent_runs":1,"max_depth":50}' \
   && ok "boot announces admission is enabled" || no "boot did not announce admission"
 resolve_agent
 [ -n "$AGENT" ] && ok "agent '$AGENT' available" || no "no agent could be resolved or created"
@@ -312,9 +313,9 @@ reset_db || exit 1
 start_server FLUIDBOX_MAX_CONCURRENT_RUNS=2 FLUIDBOX_QUEUE_MAX_DEPTH=50 \
   FLUIDBOX_NULL_CAPACITY_DENIALS=1 || exit 1
 resolve_agent
-grep -q "null provider: 1 injected capacity denial" "$DATA_DIR/server.log" \
+python3 scripts/queue_boot.py "$DATA_DIR/server.log" '{"provider":"null","injected_denials":1}' \
   && ok "the provider armed exactly one injected denial" \
-  || no "denial injection did not arm: $(grep -o 'null provider:.*' "$DATA_DIR/server.log" | head -1)"
+  || no "null provider did not report exactly one injected denial"
 D=$(new_run "bounced run")
 [ -n "$D" ] && ok "run created against a provider that will refuse once" || no "create failed"
 
@@ -369,6 +370,27 @@ FR=$(q "select status_reason from sessions where id = '$F'")
   && ok "…with a reason an operator can act on: $FR" || no "expiry reason: $FR"
 [ "$(status_of "$E")" != failed ] \
   && ok "the running run was untouched by the sweep" || no "the sweep hit a running run"
+
+say "P5 — recovery does not block the listeners"
+# The null provider never exits. The cancellation must stay pending until
+# quiescence times out, so we can test the order without a latency target.
+curl -fsS -o /dev/null -X POST -H "$H" "$API/v1/sessions/$E/cancel" || exit 1
+for _ in $(seq 1 50); do
+  CLAIM=$(q "select count(*) from session_finalizations where session_id='$E' and claimed_at is not null")
+  [ "$CLAIM" = 1 ] && break
+  sleep 0.1
+done
+[ "$CLAIM" = 1 ] && ok "cancellation claimed before shutdown" || no "missing pre-stop claim"
+kill "$SRV"; wait "$SRV" || exit 1; SRV=""
+[ "$(q "select count(*) from session_finalizations where session_id='$E' and claimed_at is null")" = 1 ] \
+  && ok "shutdown yielded the passive claim" || no "cancellation left claimed"
+start_server FLUIDBOX_MAX_CONCURRENT_RUNS=1 FLUIDBOX_QUEUE_MAX_DEPTH=50 \
+  FLUIDBOX_QUEUE_MAX_WAIT_SECS=5 || exit 1
+DURING=$(curl -fsS -H "$H" "$API/v1/sessions/$E" | j "['session']['status']")
+[ "$DURING" = cancelling ] && ok "API served the pending cancellation before runner exit" \
+  || no "API unavailable during recovery (status $DURING)"
+await_status "$E" '^cancelled$' "$SLOT_RELEASE_WAIT" >/dev/null \
+  && ok "restarted driver completed cancellation" || no "cancellation did not finish"
 
 say "result"
 [ -n "$SRV" ] && { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=""; }

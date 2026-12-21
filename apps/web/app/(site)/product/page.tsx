@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import { PageEcho } from "../components/PageEcho";
 import Link from "next/link";
 import { GateStrip } from "../components/GateStrip";
@@ -107,10 +108,11 @@ export default function ProductPage() {
             </span>
             <span className="st-window-title">fluidbox — operations</span>
           </div>
-          <img
+          <Image
             src="/product/overview-light.png"
             width={1440}
             height={900}
+            sizes="(max-width: 720px) 100vw, 1100px"
             loading="lazy"
             alt="The fluidbox dashboard overview: operations counters for active sandboxes, runs needing review, and completions; the agent, integration, and MCP resource lists; and run history."
           />

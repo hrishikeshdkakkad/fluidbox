@@ -324,6 +324,12 @@ pub enum CollectedArtifacts {
 pub trait ExecutionProvider: Send + Sync {
     async fn provision(&self, spec: &SandboxSpec) -> Result<SandboxHandle, ProviderError>;
     async fn state(&self, handle: &SandboxHandle) -> Result<SandboxStatus, ProviderError>;
+    /// Optional read-only exit notification. Callers bound this wait, then
+    /// re-check state before collection. False requests the polling fallback.
+    async fn wait_for_exit(&self, _handle: &SandboxHandle) -> bool {
+        false
+    }
+
     /// Collect terminal artifacts (the diff) for a session — bounded in time
     /// and size, NEVER executing git against agent-controlled `.git` state.
     /// `handle` is None when the session never got a sandbox; providers with

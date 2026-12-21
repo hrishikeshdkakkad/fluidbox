@@ -13,14 +13,20 @@ CTX=$(kubectl config current-context 2>/dev/null) && ok "kube context: $CTX" \
 kubectl version -o json >/dev/null 2>&1 && ok "apiserver reachable" \
   || no "apiserver unreachable" "check your kubeconfig / cluster is up"
 # Default StorageClass (PVC for archives).
-if kubectl get sc -o jsonpath='{range .items[*]}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{"\n"}{end}' 2>/dev/null | grep -q true; then
+# Read each list to completion before matching; an early grep exit can send
+# SIGPIPE to kubectl, and a partial list cannot establish a successful check.
+if ! storage_classes=$(kubectl get sc -o jsonpath='{range .items[*]}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{"\n"}{end}' 2>/dev/null); then
+  no "could not list StorageClasses" "check 'kubectl get sc' for API or permission errors"
+elif grep -Fxq true <<< "$storage_classes"; then
   ok "a default StorageClass exists (archive PVC will bind)"
 else
   no "no default StorageClass" "set one, or pass server.archivePvc.storageClass in values"
 fi
 # CNI enforcement is the load-bearing one — the boot probe fails closed, but
 # warn early. kindnet (kind default) does NOT enforce.
-if kubectl -n kube-system get ds 2>/dev/null | grep -qiE "calico|cilium|aws-node"; then
+if ! daemonsets=$(kubectl -n kube-system get ds 2>/dev/null); then
+  no "could not list kube-system DaemonSets" "check 'kubectl -n kube-system get ds' for API or permission errors"
+elif grep -qiE "calico|cilium|aws-node" <<< "$daemonsets"; then
   ok "an enforcing-capable CNI is present (verify with 'helm test')"
 else
   no "no Calico/Cilium/VPC-CNI DaemonSet seen" "install an enforcing CNI; kindnet does NOT enforce NetworkPolicy"

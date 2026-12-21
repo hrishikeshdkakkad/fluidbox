@@ -311,6 +311,7 @@ impl Default for Redactor {
     fn default() -> Self {
         let raw = [
             r"sk-ant-[A-Za-z0-9_\-]{8,}",   // Anthropic keys / oauth tokens
+            r"pplx-[A-Za-z0-9_\-]{16,}",    // Perplexity API keys
             r"sk-proj-[A-Za-z0-9_\-]{16,}", // OpenAI project keys (hyphenated — not caught below)
             r"sk-[A-Za-z0-9]{20,}",         // OpenAI-style keys
             r"fbx_(sess|trig|web|pat|dev)_[A-Za-z0-9]{8,}", // fluidbox session / trigger / web-session / PAT / device tokens
@@ -547,6 +548,9 @@ mod tests {
     #[test]
     fn redactor_scrubs_openai_project_keys_and_session_tokens() {
         let r = Redactor::default();
+        assert!(!r
+            .scrub_text("pplx-AbCd1234_EfGh5678-IjKl9012MnOp")
+            .contains("pplx-"));
         // OpenAI project keys are hyphenated after `sk-proj-`, which the
         // plain `sk-[alnum]{20,}` rule does NOT catch (it stops at the first
         // hyphen). The explicit rule must.

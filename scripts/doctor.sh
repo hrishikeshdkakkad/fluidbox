@@ -240,7 +240,7 @@ sys.exit(1)' "$cred" 2>/dev/null; then
 
   openai=$(env_get "$ENV" OPENAI_API_KEY)
   if [ -z "$openai" ]; then
-    warn "OPENAI_API_KEY not set (optional)" "only needed for the Codex harness; its live e2e tier self-skips without it"
+    warn "OPENAI_API_KEY not set (optional)" "used by Codex, fx and Pi"
   else
     ok "OPENAI_API_KEY set"; have_model_key=1
   fi
@@ -313,7 +313,9 @@ sys.exit(1)' "$cred" 2>/dev/null; then
       ok "FLUIDBOX_LLM_KEY_MODE=shared (facade presents one upstream key on every model request)"
       # D7: shared mode refuses to boot on an EMPTY resolved upstream key.
       case "$upstream_url" in
-        *api.anthropic.com*)
+        https://api.openai.com|https://api.openai.com/)
+          [ -n "$(env_get "$ENV" OPENAI_API_KEY)" ] || warn "Direct OpenAI needs OPENAI_API_KEY" "set OPENAI_API_KEY";;
+        https://api.anthropic.com|https://api.anthropic.com/)
           [ -n "$(env_get "$ENV" ANTHROPIC_API_KEY)" ] \
             || warn "shared mode + direct-Anthropic upstream but ANTHROPIC_API_KEY empty — the server refuses to boot" "set ANTHROPIC_API_KEY (the facade presents it on every request)";;
         *)
@@ -325,8 +327,8 @@ sys.exit(1)' "$cred" 2>/dev/null; then
     tenant)
       ok "FLUIDBOX_LLM_KEY_MODE=tenant (per-tenant LiteLLM virtual keys; master key confined to provisioning)"
       case "$upstream_url" in
-        *api.anthropic.com*)
-          warn "tenant mode requires a LiteLLM upstream, not direct Anthropic — the server refuses to boot" "virtual keys are a LiteLLM feature; point LLM_UPSTREAM_URL at LiteLLM";;
+        https://api.anthropic.com|https://api.anthropic.com/|https://api.openai.com|https://api.openai.com/)
+          warn "Tenant mode requires a LiteLLM upstream" "virtual keys are a LiteLLM feature; point LLM_UPSTREAM_URL at LiteLLM";;
       esac
       [ -n "$(env_get "$ENV" LITELLM_MASTER_KEY)" ] \
         && ok "LITELLM_MASTER_KEY set (virtual-key provisioning credential)" \
@@ -360,6 +362,17 @@ sys.exit(1)' "$cred" 2>/dev/null; then
     docker image inspect "$codex_image" >/dev/null 2>&1 \
       && ok "codex runner image $codex_image built" \
       || warn "codex runner image $codex_image not built (optional)" "only needed for the Codex harness: just codex-build"
+    fx_image=$(env_get "$ENV" FLUIDBOX_FX_SANDBOX_IMAGE)
+    docker image inspect "${fx_image:-fluidbox-fx-runner:dev}" >/dev/null 2>&1 \
+      || warn "fx runner image not built (optional)" "run just fx-build for fx agents"
+    pi_image=$(env_get "$ENV" FLUIDBOX_PI_SANDBOX_IMAGE)
+    docker image inspect "${pi_image:-fluidbox-pi-runner:dev}" >/dev/null 2>&1 \
+      || warn "pi runner image not built (optional)" "run just pi-build for pi agents"
+    if [ -n "$(env_get "$ENV" PERPLEXITY_API_KEY)" ]; then
+      search_image=$(env_get "$ENV" FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE)
+      docker image inspect "${search_image:-fluidbox-perplexity-runner:dev}" >/dev/null 2>&1 \
+        || warn "Perplexity runner image not built" "run just perplexity-build"
+    fi
     # Only a deployment that ROUTES through the gateway needs it running. With
     # LLM_UPSTREAM_URL pointed straight at Anthropic (what `./fluidbox
     # quickstart` writes into a .env it creates) there is no gateway to miss.

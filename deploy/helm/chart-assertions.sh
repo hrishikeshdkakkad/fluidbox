@@ -171,8 +171,8 @@ grep -qF 'cloud.google.com/neg' <<<"$gke" \
   || fail "container-native load balancing (NEG) annotation missing"
 grep -qF 'timeoutSec: 3600' <<<"$gke" \
   || fail "BackendConfig.timeoutSec must be long enough for SSE (GCLB defaults to 30s)"
-grep -qF 'requestPath: "/v1/health"' <<<"$gke" \
-  || fail "BackendConfig health check must target /v1/health (GCLB probes / by default, which 404s)"
+grep -qF 'requestPath: "/v1/health/ready"' <<<"$gke" \
+  || fail "BackendConfig health check must target /v1/health/ready (GCLB probes / by default, which 404s)"
 grep -qF 'kind: ManagedCertificate' <<<"$gke" || fail "ManagedCertificate not rendered"
 grep -qF 'kind: FrontendConfig' <<<"$gke" || fail "FrontendConfig not rendered"
 
@@ -200,6 +200,16 @@ pdb="$(render --set server.archiveStore=s3 --set server.archiveS3.bucket=b \
   -s templates/pdb.yaml)"
 grep -qF 'kind: PodDisruptionBudget' <<<"$pdb" \
   || fail "a multi-replica server must get a PodDisruptionBudget"
+
+grep -qF 'httpGet: { path: /v1/health/ready, port: public }' <<<"$server" \
+  || fail "the pod readiness probe must check the database"
+for sso in 1 true TRUE; do
+  guard "SSO must reject shared model keys" --set 'server.extraEnv[0].name=FLUIDBOX_REQUIRE_SSO' \
+    --set-string "server.extraEnv[0].value=$sso"
+done
+render --set 'server.extraEnv[0].name=FLUIDBOX_REQUIRE_SSO' \
+  --set-string 'server.extraEnv[0].value=1' --set llm.keyMode=tenant --set llm.upstreamUrl=http://proxy.test:4000 >/dev/null
+guard "tenant mode cannot default to a missing in-pod upstream" --set llm.keyMode=tenant
 
 # LLM key mode. A hosted deployment (FLUIDBOX_REQUIRE_SSO=1) on the default
 # "shared" mode is not degraded, it is NON-FUNCTIONAL: the facade answers 503

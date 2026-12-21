@@ -35,7 +35,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "getting-started",
   "title": "Getting started",
   "heading": "The local stack",
-  "text": "The stack stays up between runs: ./fluidbox status # what is running ./fluidbox logs # the control plane's log ./fluidbox down # stop it — .env and the database are kept ./fluidbox up # start it again (rebuilds what changed, reuses what did not) It is the ordinary development stack: the same .env, the same Postgres container, the same port just dev uses. Add the dashboard with just web (needs pnpm) and open <http://localhost:3000/app>. One difference from just setup: a .env the quickstart creates points the control plane straight at Anthropic (LLM_UPSTREAM_URL=https://api.anthropic.com), which avoids pulling the 3 GB LiteLLM gateway image for a first run. The gateway is still what you want for the Codex harness or per-tenant keys — switch LLM_UPSTREAM_URL back to http://127.0.0.1:4000 and ./fluidbox up starts it."
+  "text": "The stack stays up between runs: ./fluidbox status # what is running ./fluidbox logs # the control plane's log ./fluidbox down # stop it — .env and the database are kept ./fluidbox up # start it again (rebuilds what changed, reuses what did not) It is the ordinary development stack: the same .env, the same Postgres container, the same port just dev uses. Add the dashboard with just web (needs pnpm) and open <http://localhost:3000/app>. One difference from just setup: a .env the quickstart creates points the control plane straight at Anthropic (LLM_UPSTREAM_URL=https://api.anthropic.com), which avoids pulling the 3 GB LiteLLM gateway image for a first run. That key enables Claude models in the Claude Agent SDK, fx and Pi. Add OPENAI_API_KEY on the server for Codex and for OpenAI models in fx and Pi. For per-tenant keys, switch LLM_UPSTREAM_URL back to http://127.0.0.1:4000 and ./fluidbox up starts it."
  },
  {
   "slug": "getting-started",
@@ -173,13 +173,37 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "agents",
   "title": "Agents & revisions",
   "heading": "What lives on a revision",
-  "text": "Field Meaning --- --- harness Which agent runtime executes the run — claude (Claude Agent SDK) or codex. Each is a separate runner image behind one contract. model The model requests are routed to (via the gateway; the sandbox never holds a provider key). system_prompt Who the agent is. The per-run task is deliberately not here. policy The governance rules by name. Each run freezes a full snapshot of the policy's latest version. budgets Ceilings for cost, tokens, wall-clock, tool calls. May only tighten the policy's ceilings; a run may tighten further. capability_bundles Sandbox tool bundles, pinned exactly (name@version). Naming a bundle without a version pins the newest as of that moment — nothing floats afterwards. connection_requirements Brokered tools the agent needs: per slot, a connector, the required tool names, and whether the binding resolves to the invoking user's or the organization's connection. Requirements name what, never whose credential. default_workspace Where runs check out from when the run doesn't say otherwise."
+  "text": "Field Meaning --- --- harness One of claude-agent-sdk, codex, fx, pi or perplexity-search-sdk. Each has its own runner image. model The model the server calls. Provider keys stay outside the sandbox. reasoning_effort Optional level from the selected model’s effort_levels. Omit it to use the runtime default. system_prompt Who the agent is. The per-run task is deliberately not here. policy The governance rules by name. Each run freezes a full snapshot of the policy's latest version. budgets Ceilings for cost, tokens, wall-clock, tool calls. May only tighten the policy's ceilings; a run may tighten further. capability_bundles Sandbox tool bundles, pinned exactly (name@version). Naming a bundle without a version pins the newest as of that moment — nothing floats afterwards. connection_requirements Brokered tools the agent needs: per slot, a connector, the required tool names, and whether the binding resolves to the invoking user's or the organization's connection. Requirements name what, never whose credential. default_workspace Where runs check out from when the run doesn't say otherwise."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Choosing a runtime",
+  "text": "GET /v1/harnesses lists each runtime, available models and the deployment default for each. The dashboard uses this same catalog. Each model lists effort_levels and default_effort. An empty list hides the setting. A null default delegates to the provider or SDK. On an existing agent, omit reasoning_effort to keep its value for the same runtime and model. An empty string restores the default. Changing the runtime or model resets the level unless you specify one. The server validates every choice again before launch. Previously launched runs retain their original settings. In shared mode the server queries /v1/models and caches the result for five minutes. It filters the returned IDs to compatible models with usage estimates. Anthropic supplies effort flags. OpenAI levels depend on the model and runner. Direct mode requires the matching provider key. To use both, set ANTHROPIC_API_KEY and OPENAI_API_KEY on the server and use either direct provider origin for LLM_UPSTREAM_URL. Tenant mode uses the configured LiteLLM allowlist without issuing credentials during discovery. If a lookup fails, the server keeps the last list it received. With no earlier list it uses the configured catalog "
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "fx",
+  "text": "Build with just fx-build. Configure a direct provider or LiteLLM as described above. Register {\"name\":\"fx-fixer\",\"harness\":\"fx\"} at POST /v1/agents. The default model is gpt-5.4-mini. Set FLUIDBOX_DEFAULT_FX_MODEL or FLUIDBOX_FX_SANDBOX_IMAGE on the server to override the defaults. libfx runs the coding loop. It can read and write workspace files, run shell commands and call attached MCP tools. Each operation passes through the policy gate. Chat Completions requests use the session facade for model checks, reservations and metering."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Pi",
+  "text": "Build with just pi-build and configure either provider as for fx. Create an agent at POST /v1/agents with {\"name\":\"pi-fixer\",\"harness\":\"pi\"}. Pi defaults to gpt-5.4-mini. Set FLUIDBOX_DEFAULT_PI_MODEL or FLUIDBOX_PI_SANDBOX_IMAGE on the server to change the defaults. The Pi coding agent SDK runs a fresh in-memory session for each task. FluidBox supplies the system instructions, gated Read, Write and Bash tools, and attached MCP tools. Project Pi settings, extensions and prompt templates are disabled. Model calls go through the FluidBox facade, which enforces the selected model and records usage."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Perplexity Search SDK",
+  "text": "Build with just perplexity-build. Set PERPLEXITY_API_KEY on the server and restart it. For Helm, set secretKeys.perplexityApiKey to the key name in existingSecret. The runner image override is FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE. If the tenant model allowlist is in use, include perplexity-search to enable this runtime. Register {\"name\":\"source-finder\",\"harness\":\"perplexity-search-sdk\"} and start a run with {\"agent\":\"source-finder\",\"task\":\"latest stable Rust release\"} at POST /v1/sessions. The entire task is sent to Perplexity. Keep secrets and private instructions out of the query. The Python Search SDK returns up to five ranked titles, URLs and snippets in the report. The model field identifies the search operation. There is no generated answer or token usage. Use a scratch workspace with offline networking, no connected tools and no system prompt. New search agents default to the web-search policy, which allows one WebSearch and denies other tools. Existing revisions retain their policy on a switch. The general default policy denies web search. For an existing organization missing the seed, import policies/web-search.yaml or choose an equivalent policy. FluidBox estimates $0.005 pe"
  },
  {
   "slug": "agents",
   "title": "Agents & revisions",
   "heading": "Create an agent",
-  "text": "curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"fixer\", \"harness\": \"claude\", \"model\": \"claude-haiku-4-5\", \"system_prompt\": \"You fix failing tests. Change as little as possible.\", \"policy\": \"default\", \"budgets\": { \"max_cost_usd\": 2.5, \"max_wall_clock_secs\": 1800 } }' This creates the agent and its first revision. The response's agent.id and the name are interchangeable in URLs."
+  "text": "curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"fixer\", \"harness\": \"claude-agent-sdk\", \"model\": \"claude-haiku-4-5\", \"system_prompt\": \"You fix failing tests. Change as little as possible.\", \"policy\": \"default\", \"budgets\": { \"max_cost_usd\": 2.5, \"max_wall_clock_secs\": 1800 } }' This creates the agent and its first revision. The response's agent.id and the name are interchangeable in URLs."
  },
  {
   "slug": "agents",
@@ -281,7 +305,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "triggers",
   "title": "Triggers & schedules",
   "heading": "3. Put it on a clock",
-  "text": "A schedule is not a new object — it's the same subscription with a schedule block: curl -s -X POST $API/v1/triggers -H \"$H\" -H \"content-type: application/json\" -d '{ \"agent\": \"claude-fixer\", \"name\": \"nightly-deps-audit\", \"task_template\": \"Audit dependencies and open a report.\", \"autonomous\": true, \"concurrency_policy\": \"skip_if_running\", \"schedule\": { \"cron\": \"0 3 * * *\", \"timezone\": \"America/Los_Angeles\", \"missed_run_policy\": \"skip\" } }' - cron is standard 5-field (a 6/7-field form with seconds exists for tests). - Firing is exactly-once — a deterministic claim row per fire time makes restarts and racing workers safe. - missed_run_policy: skip (default) records one skip row for a gap (server down, subscription disabled); catch_up fires exactly one make-up run — never one per missed tick. - concurrency_policy is enforced for ALL invocation paths, not just the scheduler. - POST /v1/triggers/{id}/disable / /enable pause and resume; a disabled schedule does not advance, and re-enabling goes through the missed-run policy."
+  "text": "A schedule is not a new object — it's the same subscription with a schedule block: curl -s -X POST $API/v1/triggers -H \"$H\" -H \"content-type: application/json\" -d '{ \"agent\": \"claude-fixer\", \"name\": \"nightly-deps-audit\", \"task_template\": \"Audit dependencies and open a report.\", \"autonomous\": true, \"concurrency_policy\": \"skip_if_running\", \"schedule\": { \"cron\": \"0 3 * * \", \"timezone\": \"America/Los_Angeles\", \"missed_run_policy\": \"skip\" } }' - cron takes five fields in order: minute, hour, day of month, month, weekday. You can add seconds before the minute field and, when using seconds, a year after the weekday field. - When importing from Unix cron, use weekday names such as SUN or MON-FRI. FluidBox uses 1 for Sunday and 7 for Saturday, and rejects 0 as a weekday. If both day of month and weekday are restricted, both must match. For example, 0 9 15  MON runs at 09:00 on Mondays that fall on the 15th. This dialect also applies to schedules already saved in FluidBox. - The scheduler skips local times that disappear when clocks move forward. When clocks move back, both occurrences of a matching local time are eligible. Each UTC fire time has its own deterministic claim, and the missed-ru"
  },
  {
   "slug": "triggers",
@@ -294,6 +318,60 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "title": "Triggers & schedules",
   "heading": "5. Event-driven runs (GitHub)",
   "text": "Webhook-driven runs ride the same subscription object: pass connection (a GitHub connection id) instead of schedule, plus optional repositories ([\"owner/name\"]), events (default opened+reopened; synchronize is an explicit opt-in — it fires per push), and publish ([\"pr_comment\"] default, \"check\" available). The create response then includes the ingress_path to configure as the webhook URL; the webhook signature against the connection's sealed secret is the authentication. Fork PRs are frozen to a read-only trust tier with no approval escape. Connect GitHub itself from the dashboard's Integrations page (the seamless GitHub App flow)."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "",
+  "text": "Recipes package common agentic workloads into opinionated, versioned templates you deploy in a few clicks. A deploy stamps ordinary fluidbox objects — a policy, agents (with revisions), trigger subscriptions (with schedules and tokens) — in one atomic transaction, then optionally fires a first run through the same run_service::create_run funnel every other run uses. There is no recipe-specific execution or permission path; design: docs/plans/2026-07-31-enterprise-recipes-design.md."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Using recipes",
+  "text": "- Browse Recipes in the dashboard (/app/recipes) or GET /v1/recipes. Cards show the trigger model, agent count, a per-run cost ceiling (sum of the agents' hard budget caps), and whether your connections already satisfy the recipe. - Detail (/app/recipes/{slug}, GET /v1/recipes/{slug}) answers everything before any commit: what gets created, integrations required, the permissions table (the exact policy the deploy stamps — enforced server-side at the gate on every tool call), budgets, success criteria, and version history. - Deploy — the wizard collects a deployment name + the recipe's parameters (connections are picked from existing ones; secrets are never parameters), then shows the server's dry-run plan (POST /v1/recipes/{slug}/deploy with \"dry_run\": true — no writes). The real deploy returns minted trigger tokens and webhook secrets once. - Manage (/app/recipes/instances/{id}): runs (live), the stamped objects with deep links, the invoke contract, and Run now / Pause / Resume / Duplicate / Upgrade / Delete. - Pause disables every stamped subscription atomically (invokes 409, schedules stop advancing; re-enable goes through the missed-run path). - Delete is soft: subscriptions ar"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "The v1 official catalog",
+  "text": "Recipe Trigger Shape Publishes --- --- --- --- PR review panel pull_request events 3 agents (correctness/security/tests), fan-out 1 stable PR comment + 3 checks CI failure triage API invoke (from CI) 1 agent, task override + workspace narrowing signed webhook / poll Repo compliance sweep schedule (cron) 1 agent, read-only by policy timeline report / webhook Ticket investigator API invoke 1 agent + brokered MCP slot (tools frozen at deploy) webhook / poll Codebase brief instant first run + API 1 agent, read-only timeline answer"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Authoring a recipe",
+  "text": "Custom recipes are tenant-scoped: POST /v1/recipes (admin/owner), append versions with POST /v1/recipes/{slug}/versions. Official slugs cannot be shadowed. Both blobs are strictly validated at write time; a definition referencing an undeclared parameter is refused."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "`definition` (the stamp plan)",
+  "text": "Strict JSON (fluidbox-core::recipe::RecipeDefinition; unknown fields refused): { \"schema\": 1, \"summary_md\": \"Detail-page body.\", \"success_criteria\": [\"What working means, verifiable\"], \"policy\": { \"content\": { /* canonical Policy document; name is overwritten per instance */ } }, \"agents\": [{ \"slot\": \"worker\", // [a-z0-9-], unique \"name\": \"{{instance.name}} worker\", \"harness\": \"claude-agent-sdk\", \"model\": \"$param:model\", \"system_prompt\": \"…\", \"budgets\": { \"max_cost_usd\": 1.0, \"max_wall_clock_secs\": 900, \"max_tool_calls\": 80 }, \"connection_requirements\": [{ \"slot\": \"tickets\", \"connector\": { \"url\": \"$param:mcp_connection.base_url\" }, \"required_tools\": \"$param:tools\", \"binding_mode\": \"organization\" }], \"workspace\": { \"kind\": \"git_repository\", \"connection_id\": \"$param:github_connection\", \"repository\": \"$param:repository\" } }], \"subscriptions\": [{ \"slot\": \"go\", \"agent_slot\": \"worker\", \"kind\": \"api\", // api schedule event \"name\": \"{{instance.name}}\", \"task_template\": \"…\", // {{fire_time}} / {{pr_number}} etc. survive to run time \"allow_task_override\": true, \"autonomous\": false, \"schedule\": { \"cron\": \"$param:cron\", \"timezone\": \"$param:timezone\" }, // schedule kind \"connection\": \"$param:gi"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "`params_schema` (the frozen contract)",
+  "text": "JSON Schema 2020-12, \"type\":\"object\" + \"additionalProperties\": false, guarded by the same bounds as frozen tool schemas. Widgets ride x-fluidbox: widget schema type semantic validation at deploy --- --- --- connection (provider / mcp filter) string exists, active, matches the filter connection_tools (connection_param) string[] ⊆ the connection's live snapshot repositories string[] each owner/name cron / timezone string parses via the scheduler's own parser model (harness) string belongs to the harness url string http(s) + egress admission (SSRF predicate) text textarea number boolean select string_list events — schema only There is deliberately no secret widget — reference a connection instead. Defaults prefill the form and apply server-side; x-fluidbox-ui.order orders the form."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Rules the engine enforces (fail-closed)",
+  "text": "- Params validate structurally, then semantically, then the definition renders, then every stamped object passes the same checks the manual creation APIs run — before anything is written. - The stamp is one transaction: any failure (including a duplicate deployment/agent/policy name → 409) leaves zero rows; retrying is always clean. - Budgets/policies are narrowing-only downstream, exactly like everything else; a recipe cannot widen an agent's authority at run time. - A first-run failure reports on the deploy response and the instance page; it never unwinds the deploy."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Versioning official recipes",
+  "text": "Official catalog rows are seeded by migration (migrations/0027_recipes.sql) and versioned by releases: append a recipe_versions row (author='seed') in a new migration. The fluidbox-db test recipes::tests::seeded_catalog_parses_and_is_renderable re-validates every seeded blob against the current Rust types — seed drift fails CI against a real migrated database. Bump the version for any behavior change; a MAJOR-feeling change to params_schema (new required parameter without a default, structural stamp changes) means existing instances will refuse in-place upgrade — that is intended."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Operations & security notes",
+  "text": "- Tables (recipes, recipe_versions, recipe_instances, recipe_instance_objects) carry the full RLS triple; catalog rows are global-read/bypass-write like connector_catalog; recipe_versions is append-only at the database level. - Deploy/lifecycle require admin/owner (rbac::can_deploy_recipes — deliberately the union of resources.mutate + subscriptions.manage); browsing is open to any member. - Trigger tokens and callback secrets are minted inside the stamp transaction, returned once, sha256/AEAD at rest, and rotate on the automation page like any subscription credential. - Acceptance: scripts/recipes-e2e.sh (e2e phase 10/11) — hermetic throwaway DB, RLS-enforcing, fake GitHub + file:// clone seams; set FLUIDBOX_RECIPES_SANDBOX_IMAGE=fluidbox-replay-runner:dev to run the execution phases through a real sandbox at $0."
  },
  {
   "slug": "governance",
@@ -515,13 +593,13 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "docker",
   "title": "Docker",
   "heading": "Eval stack — fastest path",
-  "text": "No Rust toolchain, no Node, no external Postgres: git clone https://github.com/hrishikeshdkakkad/fluidbox.git cd fluidbox export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32) # required FIRST; there is no default docker compose -f deploy/docker-compose.eval.yml --profile runners pull ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d The token export has to come before pull: Compose interpolates the whole file for every command, so pull refuses with required variable FLUIDBOX_ADMIN_TOKEN is missing a value if it is not set yet. Open <http://localhost:3000> — the dashboard lives at /app, the control plane API at <http://localhost:8787>. What that starts: Service Image Role --- --- --- postgres postgres:16 bundled database (volume fluidbox-pg) litellm pinned gateway image the only container holding provider keys server ghcr.io/hrishikeshdkakkad/fluidbox-server the Rust control plane, :8787 web ghcr.io/hrishikeshdkakkad/fluidbox-web the dashboard + public site, :3000 The --profile runners pull fetches the two runner images (fluidbox-sandbox-runner, fluidbox-codex-runner) into the host daemon. They are not services: the server spawns them as sibling cont"
+  "text": "No Rust toolchain, no Node, no external Postgres: git clone https://github.com/hrishikeshdkakkad/fluidbox.git cd fluidbox export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32) # required FIRST; there is no default docker compose -f deploy/docker-compose.eval.yml --profile runners pull ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d The token export has to come before pull: Compose interpolates the whole file for every command, so pull refuses with required variable FLUIDBOX_ADMIN_TOKEN is missing a value if it is not set yet. Open <http://localhost:3000> — the dashboard lives at /app, the control plane API at <http://localhost:8787>. What that starts: Service Image Role --- --- --- postgres postgres:16 bundled database (volume fluidbox-pg) litellm pinned gateway image holds the inference provider keys server ghcr.io/hrishikeshdkakkad/fluidbox-server the Rust control plane, :8787 web ghcr.io/hrishikeshdkakkad/fluidbox-web the dashboard + public site, :3000 The --profile runners pull fetches the five runner images (fluidbox-sandbox-runner, fluidbox-codex-runner, fluidbox-fx-runner, fluidbox-pi-runner, fluidbox-perplexity-runner) into the host daemon."
  },
  {
   "slug": "docker",
   "title": "Docker",
   "heading": "From source",
-  "text": "The shortest path from a clone to a real run needs only Docker and a Rust toolchain: export ANTHROPIC_API_KEY=sk-ant-... ./fluidbox quickstart # Postgres + control plane + runner image, then a live agent on a sample repo ./fluidbox run --repo /path/to/your/repo --task \"what you want done\" ./fluidbox up, status, logs and down manage that stack afterwards. The getting started guide walks it end to end. The full developing-and-operating loop adds the dashboard and the model gateway — real secrets, your database, rebuilt images: just setup # idempotent: .env + secrets, web env, pnpm install, runner image just doctor # preflight — validates every environment gotcha, prints the fix just dev # Postgres + (gateway, if .env routes through it) + control plane + dashboard Both use the same .env, the same Postgres container and the same port, so they are one stack rather than two: stop ./fluidbox's control plane (./fluidbox down) before just dev starts its own on :8787. just sandbox-build / just codex-build rebuild the runner images after editing images/ (./fluidbox up rebuilds the Claude runner image for you)."
+  "text": "The shortest path from a clone to a real run needs only Docker and a Rust toolchain: export ANTHROPIC_API_KEY=sk-ant-... ./fluidbox quickstart # Postgres + control plane + runner image, then a live agent on a sample repo ./fluidbox run --repo /path/to/your/repo --task \"what you want done\" ./fluidbox up, status, logs and down manage that stack afterwards. The getting started guide walks it end to end. The full developing-and-operating loop adds the dashboard and the model gateway — real secrets, your database, rebuilt images: just setup # idempotent: .env + secrets, web env, pnpm install, runner image just doctor # preflight — validates every environment gotcha, prints the fix just dev # Postgres + (gateway, if .env routes through it) + control plane + dashboard Both use the same .env, the same Postgres container and the same port, so they are one stack rather than two: stop ./fluidbox's control plane (./fluidbox down) before just dev starts its own on :8787. just sandbox-build, just codex-build, just fx-build, just pi-build and just perplexity-build rebuild the runner images after editing images/ (./fluidbox up rebuilds the Claude runner image for you)."
  },
  {
   "slug": "docker",
@@ -533,7 +611,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "docker",
   "title": "Docker",
   "heading": "Published images",
-  "text": "Releases publish five images to GHCR (server, web, sandbox-runner, codex-runner, plus the Helm chart as OCI). Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
+  "text": "Releases publish eight images to GHCR (server, web, sandbox-runner, codex-runner, fx-runner, pi-runner, perplexity-runner, workspaced, plus the Helm chart as OCI). Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
  },
  {
   "slug": "docker",
@@ -719,19 +797,19 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "",
-  "text": "A harness is an agent framework running inside a sandbox. fluidbox ships two — the Claude Agent SDK and Codex — and adding a third is a first-class extension point rather than a fork. You need two things: 1. A runner image that implements the HTTP contract below. 2. One arm in the server's harness registry (image and model defaults, plus any per-harness environment extras). That registry is deliberately a plain match statement, not a trait registry or a plugin SDK. There is no Harness trait. The seam is small on purpose. ---"
+  "text": "A harness is a runtime inside a disposable sandbox. FluidBox ships the Claude Agent SDK, Codex, fx, Pi and the Perplexity Search SDK. You need two things: 1. A runner image that implements the HTTP contract below. 2. One arm in the server's harness registry (image and model defaults, plus any per-harness environment extras). That registry is deliberately a plain match statement, not a trait registry or a plugin SDK. There is no Harness trait. The seam is small on purpose. ---"
  },
  {
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "The contract",
-  "text": "Five endpoints. All on the /internal plane. Call Audience Purpose --- --- --- POST /internal/sessions/{id}/permission tool Ask before every tool call POST /internal/sessions/{id}/tools/call tool Invoke a brokered tool POST /internal/sessions/{id}/events control Report timeline events POST /internal/sessions/{id}/heartbeat control Report liveness POST /internal/sessions/{id}/result control Report the final outcome GET /internal/sessions/{id}/workspace workspace Fetch the workspace archive POST /internal/llm/{rest} llm Model requests, via the facade"
+  "text": "These endpoints run on the /internal plane. Call Audience Purpose --- --- --- POST /internal/sessions/{id}/permission tool Ask before every tool call POST /internal/sessions/{id}/tools/call tool Invoke a brokered tool POST /internal/sessions/{id}/events control Report timeline events POST /internal/sessions/{id}/heartbeat control Report liveness POST /internal/sessions/{id}/result control Report the final outcome GET /internal/sessions/{id}/workspace workspace Fetch the workspace archive POST /internal/llm/{rest} llm Model requests, via the facade POST /internal/perplexity/sdk/search/web tool Submit the frozen query through the WebSearch broker"
  },
  {
   "slug": "runner-contract",
   "title": "Building a harness",
-  "heading": "Four tokens, not one",
-  "text": "Your runner receives four audience-scoped tokens. Route each to the calls above. A mismatch returns: { \"error\": \"wrong_audience\" } with status 403. Key your fatal abort on that exact string. It is the one deliberately stable machine code in the API, and the reason is instructive: an older runner that treats a 403 as a generic denial will keep looping while model spend continues. Abort loudly instead, and put a diagnostic on the timeline. On Kubernetes the four tokens arrive as one Secret with four keys, routed per container — the init container sees only the workspace key. Delete the token from the environment before spawning any child process. Both shipped runners do this. It does not cover a same-uid child reading /proc/<pid>/environ for the runner's initial environment; that is a disclosed limit, not a solved problem. ---"
+  "heading": "Token audiences",
+  "text": "Each container receives only the tokens it needs. Route each to the calls above. A mismatch returns: { \"error\": \"wrong_audience\" } with status 403. Key your fatal abort on that exact string. It is the one deliberately stable machine code in the API, and the reason is instructive: an older runner that treats a 403 as a generic denial will keep looping while model spend continues. Abort loudly instead, and put a diagnostic on the timeline. On Kubernetes the four tokens arrive as one Secret with four keys, routed per container — the init container sees only the workspace key. Keep the control credential out of child environments. The entrypoint hands it to Node on a file descriptor before any agent process starts. This prevents passive reads through the initial environment. Same-UID access to process memory remains a separate sandbox limitation. ---"
  },
  {
   "slug": "runner-contract",
@@ -761,7 +839,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "Model requests",
-  "text": "Point your framework's base URL at /internal/llm and use the llm token as its API key. For the Claude Agent SDK that is ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. The sandbox's API key literally is its session token — there is no real provider credential inside a sandbox. The facade validates the token, enforces the budget stop, swaps in the real upstream credential, forwards to the gateway, and tees the streamed response to meter usage. It dispatches on the run's harness, speaking the Anthropic Messages dialect or the OpenAI Responses dialect as appropriate — so if your harness speaks a third dialect, that is the file to extend. Handle 429 (budget exhausted) by stopping cleanly and reporting a result. ---"
+  "text": "Point your framework's base URL at /internal/llm and use the llm token as its API key. For the Claude Agent SDK that is ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. The sandbox's API key literally is its session token — there is no real provider credential inside a sandbox. The facade validates the token, enforces the budget stop, swaps in the real upstream credential, forwards to the gateway, and tees the streamed response to meter usage. Claude uses Anthropic Messages, Codex uses OpenAI Responses and both fx and Pi send Chat Completions with client-side functions. A pinned FLUIDBOX_REASONING_EFFORT also reaches the native SDK or CLI. The facade enforces it upstream. For fx and Pi, the frozen model selects the provider. Claude models use Anthropic Messages. OpenAI models with reasoning enabled use stateless Responses. The facade meters each original result and converts text and local tool calls into Chat events for the runner. The Perplexity runner uses the tool broker and receives no model token. Handle 429 (budget exhausted) by stopping cleanly and reporting a result. ---"
  },
  {
   "slug": "runner-contract",
@@ -779,7 +857,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "Reuse what exists",
-  "text": "images/runner-lib/ already implements the contract client plus the broker and sandbox gate shims, and both shipped runners share it. Start there rather than reimplementing the HTTP layer — the audience routing, retry behaviour, and abort semantics are exactly the parts that are easy to get subtly wrong."
+  "text": "images/runner-lib/ already implements the contract client plus the broker and sandbox gate shims, shared by the shipped runners. Start there rather than reimplementing the HTTP layer — the audience routing, retry behaviour, and abort semantics are exactly the parts that are easy to get subtly wrong."
  },
  {
   "slug": "runner-contract",

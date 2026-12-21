@@ -161,6 +161,7 @@ impl ReverifyFailures {
 }
 
 pub struct AppStateInner {
+    pub finalizer_drain: crate::shutdown::FinalizerDrain,
     /// See [`ReverifyFailures`].
     pub netgrant_reverify_failures: ReverifyFailures,
     pub cfg: Config,
@@ -187,6 +188,7 @@ pub struct AppStateInner {
     /// private-IP block. Attacker-influenced destinations ride the hardened
     /// clients below.
     pub http: reqwest::Client,
+    pub catalog: crate::model_catalog::Cache,
     /// Per-hop-SSRF client for identity fetches (OIDC discovery, JWKS, token) AND
     /// connector-OAuth (discovery, PRM, AS metadata, DCR, code exchange, refresh —
     /// Phase E). Three complementary layers cover the SSRF surface, none of which

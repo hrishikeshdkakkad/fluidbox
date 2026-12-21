@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { openModal, trapDialogTab } from "../../lib/dialog-focus";
 import { slugify } from "../../lib/markdown";
 import { hrefFor } from "./nav";
 import type { SearchSection } from "./generated/search";
@@ -13,9 +14,6 @@ import type { SearchSection } from "./generated/search";
 // field weights; at this corpus size (dozens of sections) exactness beats
 // cleverness, and there is no dependency to carry.
 //
-// All state resets live in the open/close event handlers — never in effects
-// (react-hooks/set-state-in-effect) — so the only effect here is the global
-// key listener, and the input focuses itself via autoFocus on mount.
 
 type Hit = { section: SearchSection; score: number; href: string };
 
@@ -50,12 +48,17 @@ function rank(sections: SearchSection[], query: string): Hit[] {
 
 export function DocsSearch() {
   const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const [sections, setSections] = useState<SearchSection[] | null>(null);
 
-  const openDialog = useCallback(() => {
+  const openDialog = useCallback((invoker?: HTMLElement) => {
+    const active = document.activeElement;
+    opener.current = invoker ?? (active instanceof HTMLElement && active !== document.body ? active : trigger.current);
     setQuery("");
     setSelected(0);
     setOpen(true);
@@ -63,6 +66,10 @@ export function DocsSearch() {
     void import("./generated/search").then((m) => setSections(m.SEARCH_SECTIONS));
   }, []);
   const closeDialog = useCallback(() => setOpen(false), []);
+  useLayoutEffect(() => {
+    if (!open || !dialog.current) return;
+    return openModal(dialog.current, opener.current);
+  }, [open]);
 
   // Re-registers when `open` flips — a one-listener swap per toggle, which is
   // cheaper to reason about than a ref mirror (and lint-clean under React 19).
@@ -72,8 +79,6 @@ export function DocsSearch() {
         e.preventDefault();
         if (open) closeDialog();
         else openDialog();
-      } else if (e.key === "Escape" && open) {
-        closeDialog();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -91,8 +96,9 @@ export function DocsSearch() {
     <>
       <button
         type="button"
+        ref={trigger}
         className="docs-search-trigger"
-        onClick={openDialog}
+        onClick={(event) => openDialog(event.currentTarget)}
         aria-haspopup="dialog"
       >
         <span>Search docs…</span>
@@ -105,20 +111,20 @@ export function DocsSearch() {
           SSR markup to mismatch. */}
       {open &&
         createPortal(
-        <div
+        <dialog
           className="docs-search-overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) closeDialog();
+          ref={dialog}
+          aria-label="Search documentation"
+          onCancel={(event) => { event.preventDefault(); closeDialog(); }}
+          onKeyDown={(event) => trapDialogTab(event, event.currentTarget)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeDialog();
           }}
         >
-          <div
-            className="docs-search-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Search documentation"
-          >
+          <div className="docs-search-panel">
             <input
-              autoFocus
+              data-initial-focus
+              aria-label="Search the documentation"
               className="docs-search-input"
               placeholder="Search the documentation…"
               value={query}
@@ -127,9 +133,10 @@ export function DocsSearch() {
                 setSelected(0);
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  setSelected((s) => Math.min(s + 1, hits.length - 1));
+                  setSelected((s) => Math.max(0, Math.min(s + 1, hits.length - 1)));
                 } else if (e.key === "ArrowUp") {
                   e.preventDefault();
                   setSelected((s) => Math.max(s - 1, 0));
@@ -146,9 +153,6 @@ export function DocsSearch() {
               }
             />
             <ul className="docs-search-results" id="docs-search-results" role="listbox">
-              {query.trim() !== "" && hits.length === 0 && sections !== null && (
-                <li className="docs-search-empty">No matches for “{query}”.</li>
-              )}
               {hits.map((hit, i) => (
                 <li
                   key={hit.href + i}
@@ -177,6 +181,9 @@ export function DocsSearch() {
                 </li>
               ))}
             </ul>
+            <p className="docs-search-empty" role="status">
+              {query.trim() && hits.length === 0 && sections !== null ? `No matches for “${query}”.` : ""}
+            </p>
             <div className="docs-search-foot">
               <span>
                 <kbd>↑</kbd>
@@ -188,9 +195,10 @@ export function DocsSearch() {
               <span>
                 <kbd>esc</kbd> close
               </span>
+              <button type="button" className="btn sm ghost" onClick={closeDialog}>Close</button>
             </div>
           </div>
-        </div>,
+        </dialog>,
         document.body
       )}
     </>

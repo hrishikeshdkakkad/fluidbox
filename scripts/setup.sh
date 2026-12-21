@@ -76,7 +76,7 @@ else
   docker build -t "$sandbox_image" -f "$ROOT/images/sandbox-runner/Dockerfile" "$ROOT/images"
   note "built $sandbox_image"
 fi
-note "codex harness image is optional — build it later with: just codex-build"
+note "optional harness images can be built with just codex-build, just fx-build, just pi-build or just perplexity-build"
 
 say "what's left"
 bash "$ROOT/scripts/doctor.sh" || true

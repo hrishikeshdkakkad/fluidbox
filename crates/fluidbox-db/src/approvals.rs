@@ -4,7 +4,8 @@ use crate::events::{append_event_in_tx, commit_and_mirror_events};
 use crate::notify::APPROVALS_CHANNEL;
 use crate::scope::{scoped_tx, TenantScope};
 use chrono::{DateTime, Utc};
-use fluidbox_core::event::{EventEnvelope, Redacted};
+use fluidbox_core::event::{Actor, EventBody, EventEnvelope, Redacted, Redactor};
+use fluidbox_core::state::SessionStatus;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -111,12 +112,41 @@ pub async fn promote_intent_to_pending(
     scope_key: &str,
     ttl_secs: i64,
 ) -> sqlx::Result<Option<ApprovalRow>> {
-    let mut tx = scoped_tx(pool, scope).await?;
+    promote_intent_to_pending_with_event(
+        pool,
+        scope,
+        id,
+        risk,
+        approval_scope,
+        scope_key,
+        ttl_secs,
+        None,
+    )
+    .await
+}
 
-    let __rls_out = sqlx::query_as(concat!(
+/// Promote a runner intent and record its request before any concurrent
+/// decision or finalization can write its ledger entries.
+#[allow(clippy::too_many_arguments)]
+pub async fn promote_intent_to_pending_with_event(
+    pool: &PgPool,
+    scope: TenantScope,
+    id: Uuid,
+    risk: Option<&str>,
+    approval_scope: &str,
+    scope_key: &str,
+    ttl_secs: i64,
+    redactor: Option<&Redactor>,
+) -> sqlx::Result<Option<ApprovalRow>> {
+    let mut tx = scoped_tx(pool, scope).await?;
+    if !lock_open_approval_session(&mut tx, scope, id).await? {
+        return Ok(None);
+    }
+
+    let pending: Option<ApprovalRow> = sqlx::query_as(concat!(
         "update approvals
             set status = 'pending', risk = $2, scope = $3, scope_key = $4,
-                expires_at = now() + make_interval(secs => $5)
+                expires_at = clock_timestamp() + make_interval(secs => $5)
           where id = $1 and status = 'intent'
             and exists (select 1 from sessions s
                         where s.id = approvals.session_id and s.tenant_id = $6)
@@ -131,8 +161,25 @@ pub async fn promote_intent_to_pending(
     .bind(scope.tenant_id())
     .fetch_optional(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(__rls_out)
+    if let (Some(row), Some(redactor)) = (&pending, redactor) {
+        let event = redactor.scrub(EventEnvelope::new(
+            row.session_id,
+            Actor::System,
+            EventBody::ApprovalRequested {
+                approval_id: row.id,
+                tool_call_id: row.tool_call_id.clone(),
+                tool: row.tool.clone(),
+                summary: row.summary.clone(),
+                risk: row.risk.clone(),
+                expires_at: row.expires_at,
+            },
+        ));
+        let seq = append_event_in_tx(&mut tx, scope, &event).await?;
+        commit_and_mirror_events(tx, scope, &[event], &[seq]).await?;
+    } else {
+        tx.commit().await?;
+    }
+    Ok(pending)
 }
 
 /// Record the gate's own verdict on an intent ('auto_allowed'/'auto_denied').
@@ -175,16 +222,8 @@ pub async fn record_intent_verdict(
 /// constructible only through `Redactor::scrub`, so the ledger invariant holds)
 /// and are DISCARDED untouched when the CAS loses.
 ///
-/// LOCK ORDER — BINDING (Phase E, #33): **approvals CAS FIRST, then
-/// `append_event`** (which locks the `sessions` row to assign the gapless seq).
-/// Every decision site in this codebase uses that order: this function, its
-/// [`expire_approval_tx`] sibling, and the waiter timeout path (which calls this
-/// one). See [`crate::claim_tool_execution`]'s LOCK-ORDER ANALYSIS for why this cannot
-/// cycle with the claim/cancellation order: that transaction takes `sessions`
-/// FIRST and then `tool_execution_claims`, and NEVER touches `approvals`, so the
-/// two orderings operate on DISJOINT resource pairs — `{approvals, sessions}` here
-/// versus `{sessions, tool_execution_claims}` there — and a cycle needs both
-/// transactions to want each other's held resource.
+/// The lock order is session → approval → ledger. Finalization uses the same
+/// order, so a human decision and closing the approval have one winner.
 ///
 /// The commit also `pg_notify`s [`APPROVALS_CHANNEL`] so waiters on OTHER replicas
 /// wake immediately instead of riding the ≤2 s poll floor (which stays as the
@@ -198,10 +237,13 @@ pub async fn decide_approval_tx(
     events: Vec<Redacted<EventEnvelope>>,
 ) -> sqlx::Result<Option<ApprovalRow>> {
     let mut tx = scoped_tx(pool, scope).await?;
+    if !lock_open_approval_session(&mut tx, scope, id).await? {
+        return Ok(None);
+    }
 
     let decided: Option<ApprovalRow> = sqlx::query_as(concat!(
-        "update approvals set status = $2, decided_at = now(), decided_by = $3
-         where id = $1 and status = 'pending'
+        "update approvals set status = $2, decided_at = clock_timestamp(), decided_by = $3
+         where id = $1 and status = 'pending' and expires_at > clock_timestamp()
            and exists (select 1 from sessions s
                        where s.id = approvals.session_id and s.tenant_id = $4)
          returning ",
@@ -225,20 +267,20 @@ pub async fn decide_approval_tx(
 }
 
 /// Expire ONE pending approval past its deadline and emit its ledger events in
-/// the same transaction — the cross-replica-safe expiry decision site (Phase E,
-/// #33). Single-winner by the `status = 'pending' and expires_at < now()` CAS, so
-/// N replicas sweeping the same row produce exactly one decision and one pair of
-/// events. Same binding lock order as [`decide_approval_tx`].
+/// the same transaction. Shared by the waiting request and the expiry sweep.
 pub async fn expire_approval_tx(
     pool: &PgPool,
     scope: TenantScope,
     id: Uuid,
-    events: Vec<Redacted<EventEnvelope>>,
+    redactor: &Redactor,
 ) -> sqlx::Result<Option<ApprovalRow>> {
     let mut tx = scoped_tx(pool, scope).await?;
+    if !lock_open_approval_session(&mut tx, scope, id).await? {
+        return Ok(None);
+    }
     let expired: Option<ApprovalRow> = sqlx::query_as(concat!(
-        "update approvals set status = 'expired', decided_at = now(), decided_by = 'timeout'
-         where id = $1 and status = 'pending' and expires_at < now()
+        "update approvals set status = 'expired', decided_at = clock_timestamp(), decided_by = 'timeout'
+         where id = $1 and status = 'pending' and expires_at <= clock_timestamp()
            and exists (select 1 from sessions s
                        where s.id = approvals.session_id and s.tenant_id = $2)
          returning ",
@@ -252,15 +294,120 @@ pub async fn expire_approval_tx(
         tx.commit().await?;
         return Ok(None);
     };
+    let events = system_resolution_events(redactor, &row, "timeout", "approval deadline elapsed");
     let seqs = emit_and_notify(&mut tx, scope, id, &events).await?;
     commit_and_mirror_events(tx, scope, &events, &seqs).await?;
     Ok(Some(row))
 }
 
+async fn lock_approval_session(
+    tx: &mut sqlx::PgConnection,
+    scope: TenantScope,
+    id: Uuid,
+) -> sqlx::Result<Option<(Uuid, String)>> {
+    sqlx::query_as(
+        "select s.id, s.status from sessions s join approvals a on a.session_id = s.id
+         where a.id = $1 and s.tenant_id = $2 for update of s",
+    )
+    .bind(id)
+    .bind(scope.tenant_id())
+    .fetch_optional(tx)
+    .await
+}
+
+async fn lock_open_approval_session(
+    tx: &mut sqlx::PgConnection,
+    scope: TenantScope,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let Some((session, status)) = lock_approval_session(tx, scope, id).await? else {
+        return Ok(false);
+    };
+    // Network authorization approvals also use this table while parked.
+    if !SessionStatus::parse(&status).is_some_and(|status| {
+        status.accepts_work() || status == SessionStatus::AwaitingAuthorization
+    }) {
+        return Ok(false);
+    }
+    // Check in a fresh statement so a finalization committed while we waited
+    // for the session lock is visible even before the status has moved.
+    let finalizing: bool = sqlx::query_scalar(
+        "select exists(select 1 from session_finalizations where session_id = $1)",
+    )
+    .bind(session)
+    .fetch_one(tx)
+    .await?;
+    Ok(!finalizing)
+}
+
+/// Close outstanding approvals while the caller holds the session lock in
+/// the finalization transaction. Notifications and events commit with it.
+pub(crate) async fn close_pending_approvals_in_tx(
+    tx: &mut sqlx::PgConnection,
+    scope: TenantScope,
+    session: Uuid,
+    redactor: &Redactor,
+    events: &mut Vec<Redacted<EventEnvelope>>,
+) -> sqlx::Result<()> {
+    let closed: Vec<ApprovalRow> = sqlx::query_as(concat!(
+        "update approvals set status = 'cancelled', decided_at = clock_timestamp(), decided_by = 'system'
+         where session_id = $1 and status = 'pending'
+           and exists (select 1 from sessions s where s.id = $1 and s.tenant_id = $2)
+         returning ",
+        approval_cols!()
+    ))
+    .bind(session)
+    .bind(scope.tenant_id())
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in closed {
+        events.extend(system_resolution_events(
+            redactor,
+            &row,
+            "session_terminal",
+            "session stopped accepting work before the approval was decided",
+        ));
+        notify_approval(&mut *tx, row.id).await?;
+    }
+    Ok(())
+}
+
+fn system_resolution_events(
+    redactor: &Redactor,
+    row: &ApprovalRow,
+    source: &str,
+    reason: &str,
+) -> [Redacted<EventEnvelope>; 2] {
+    [
+        redactor.scrub(EventEnvelope::new(
+            row.session_id,
+            Actor::System,
+            EventBody::ApprovalDecided {
+                approval_id: row.id,
+                tool_call_id: row.tool_call_id.clone(),
+                decision: row.status.clone(),
+                decided_by: row.decided_by.clone().unwrap_or_else(|| "system".into()),
+            },
+        )),
+        redactor.scrub(EventEnvelope::new(
+            row.session_id,
+            Actor::System,
+            EventBody::ToolDecision {
+                tool_call_id: row.tool_call_id.clone(),
+                tool: row.tool.clone(),
+                verdict: "deny".into(),
+                source: source.into(),
+                original_verdict: None,
+                reason: Some(reason.into()),
+            },
+        )),
+    ]
+}
+
 /// Shared tail of every decision transaction: append the pre-scrubbed events (in
 /// order, so `approval.decided` precedes `tool.decision` exactly as the old waiter
 /// emission did) and announce the decision on [`APPROVALS_CHANNEL`]. Runs AFTER
-/// the approvals CAS, inside its transaction — the binding lock order.
+/// the approvals CAS while the session lock is held.
 ///
 /// DELIBERATE BEHAVIOR CHANGE (Phase E, #33; review Minor E): the `?` below is
 /// inside the decision's transaction, so a failed ledger append now ROLLS BACK THE
@@ -281,12 +428,17 @@ async fn emit_and_notify(
     for ev in events {
         seqs.push(append_event_in_tx(&mut *tx, scope, ev).await?);
     }
+    notify_approval(tx, approval_id).await?;
+    Ok(seqs)
+}
+
+async fn notify_approval(tx: &mut sqlx::PgConnection, approval_id: Uuid) -> sqlx::Result<()> {
     sqlx::query("select pg_notify($1, $2)")
         .bind(APPROVALS_CHANNEL)
         .bind(approval_id.to_string())
         .execute(&mut *tx)
         .await?;
-    Ok(seqs)
+    Ok(())
 }
 
 /// Claim the RIGHT to ledger the post-approval-wait terminality deny AND emit it,
@@ -305,8 +457,7 @@ async fn emit_and_notify(
 /// emitting, and nothing ever re-emits. Appending inside the claim's own
 /// transaction makes marker-and-event atomic: a failed append rolls the marker back
 /// and the next waiter (or the runner's retry) re-claims and re-emits. Same
-/// fail-closed trade as [`emit_and_notify`], and the same binding lock order
-/// (approvals FIRST, then `append_event`'s `sessions` row lock).
+/// fail-closed trade and session-first lock order as [`emit_and_notify`].
 ///
 /// No `pg_notify` here, unlike [`emit_and_notify`]: this is not a decision, so no
 /// waiter is blocked on it — every waiter reaching this point has already left the
@@ -318,6 +469,9 @@ pub async fn claim_terminal_deny_tx(
     events: Vec<Redacted<EventEnvelope>>,
 ) -> sqlx::Result<bool> {
     let mut tx = scoped_tx(pool, scope).await?;
+    if lock_approval_session(&mut tx, scope, id).await?.is_none() {
+        return Ok(false);
+    }
     let res = sqlx::query(
         "update approvals set terminal_deny_at = now()
          where id = $1 and terminal_deny_at is null
@@ -404,9 +558,12 @@ pub async fn pending_approvals(
         "select ",
         approval_cols!(),
         " from approvals
-         where status = 'pending'
+         where status = 'pending' and expires_at > clock_timestamp()
            and exists (select 1 from sessions s
-                       where s.id = approvals.session_id and s.tenant_id = $1)
+                       where s.id = approvals.session_id and s.tenant_id = $1
+                         and s.status in ('created', 'provisioning', 'initializing', 'running',
+                                          'awaiting_approval', 'awaiting_authorization'))
+           and not exists (select 1 from session_finalizations f where f.session_id = approvals.session_id)
          order by requested_at"
     ))
     .bind(scope.tenant_id())

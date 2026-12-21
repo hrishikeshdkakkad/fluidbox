@@ -13,6 +13,9 @@
 //! restart-recoverable worker re-drives any interrupted finalization, so a
 //! crash mid-finalize strands nothing.
 
+mod runner_exit;
+use runner_exit::wait_runner_exit;
+
 use crate::ledger;
 use crate::state::AppState;
 use fluidbox_core::event::{Actor, EventBody};
@@ -432,27 +435,6 @@ pub async fn finalize_forced(
 /// whatever the agent produced, after the runner stopped (quiesce for live
 /// runners; pre-launch/dead sessions skip it via the locked snapshot).
 pub async fn fail(state: &AppState, id: Uuid, reason: &str) -> FinalizeStart {
-    // A worker/system entry with only a bare id: resolve the owning tenant once
-    // (cross-tenant loader) so the RunError event is scoped, then hand the SAME
-    // scope to begin_finalize so it does not re-load.
-    let scope = match fluidbox_db::system_worker::get_session(&state.pool, id).await {
-        Ok(Some(s)) => TenantScope::assume(s.tenant_id),
-        Ok(None) => return FinalizeStart::Missing,
-        Err(e) => {
-            tracing::error!(session_id = %id, error = %e, error_kind = EK::DB, "cannot fail the run: tenant resolve failed");
-            return FinalizeStart::DbError;
-        }
-    };
-    ledger::record(
-        state,
-        scope,
-        id,
-        Actor::System,
-        EventBody::RunError {
-            message: reason.into(),
-        },
-    )
-    .await;
     begin_finalize(
         state,
         id,
@@ -462,7 +444,7 @@ pub async fn fail(state: &AppState, id: Uuid, reason: &str) -> FinalizeStart {
             reason: Some(reason),
             want_quiesce: true,
         },
-        Some(scope),
+        None,
     )
     .await
 }
@@ -519,7 +501,7 @@ async fn begin_finalize(
             }
         },
     };
-    let begun = fluidbox_db::begin_finalization(
+    let begun = fluidbox_db::begin_finalization_with_redactor(
         &state.pool,
         scope,
         id,
@@ -528,6 +510,7 @@ async fn begin_finalize(
         params.reason,
         params.want_quiesce,
         QUIESCE_DEADLINE_SECS,
+        &state.redactor,
     )
     .await;
     let (row, created, status) = match begun {
@@ -546,6 +529,10 @@ async fn begin_finalize(
             return FinalizeStart::DbError;
         }
     };
+
+    if created && params.outcome == "failed" && params.reason.is_some() {
+        state.metrics.ledger_events.inc();
+    }
 
     // Enter the wind-down state the WINNING row implies (never this caller's
     // arguments — the /result⇄cancel race fix). Failure here is fine: the
@@ -681,6 +668,9 @@ async fn drive_finalization_inner(state: &AppState, id: Uuid) {
             return;
         }
     };
+    let Some(_driver) = state.finalizer_drain.enter() else {
+        return;
+    };
     let claimed =
         fluidbox_db::claim_finalization(&state.pool, scope, id, FINALIZE_CLAIM_STALE_SECS).await;
     let intent = match claimed {
@@ -716,7 +706,7 @@ async fn drive_finalization_inner(state: &AppState, id: Uuid) {
         // holder's lease is fresh). Same idiom as the provisioning-settle deferral
         // below: a deliberate hand-back releases, it does not squat.
         let Some(epoch) = hold_lease(state, scope, id).await else {
-            fluidbox_db::release_finalization_claim(&state.pool, scope, id)
+            fluidbox_db::release_finalization_claim(&state.pool, scope, &intent)
                 .await
                 .ok();
             return;
@@ -776,7 +766,12 @@ async fn drive_finalization_inner(state: &AppState, id: Uuid) {
                 // re-check must CLEAR an earlier skip verdict — a sticky flag
                 // would discard a now-safe diff as quiesce_timeout.
                 skip_collection = match session_handle(&session) {
-                    Some(handle) => !wait_runner_exit(state, &handle, deadline).await,
+                    Some(handle) => {
+                        match wait_runner_exit(state, scope, &intent, &handle, deadline).await {
+                            Some(exited) => !exited,
+                            None => return,
+                        }
+                    }
                     None => false,
                 };
                 transition_fenced(
@@ -837,30 +832,6 @@ async fn discover_handle(state: &AppState, id: Uuid) -> Result<Option<SandboxHan
             .find(|(sid, _)| *sid == id)
             .map(|(_, h)| h)),
         _ => Err(()),
-    }
-}
-
-/// Poll until the runner container is no longer live or the deadline passes;
-/// returns true iff the runner exited. Probes FIRST — crash recovery with an
-/// already-expired deadline still gets one look (the runner may have exited
-/// in time; L6) — and each probe is individually bounded so a hung provider
-/// call cannot overrun the finalize claim.
-async fn wait_runner_exit(
-    state: &AppState,
-    handle: &SandboxHandle,
-    deadline: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    loop {
-        match tokio::time::timeout(PROBE_TIMEOUT, state.provider.state(handle)).await {
-            Ok(Ok(st)) if !st.is_live() => return true,
-            _ => {}
-        }
-        let remaining = deadline - chrono::Utc::now();
-        if remaining <= chrono::Duration::zero() {
-            return false;
-        }
-        let nap = remaining.num_milliseconds().clamp(50, 750) as u64;
-        tokio::time::sleep(Duration::from_millis(nap)).await;
     }
 }
 
@@ -955,7 +926,7 @@ async fn collect_and_terminalize(
                     // A deliberate wait, not a failure: release the claim so
                     // the finalize worker retries at its cadence instead of
                     // waiting out the 420 s stale window.
-                    fluidbox_db::release_finalization_claim(&state.pool, scope, id)
+                    fluidbox_db::release_finalization_claim(&state.pool, scope, intent)
                         .await
                         .ok();
                     return;
@@ -978,7 +949,11 @@ async fn collect_and_terminalize(
             let runner_gone = match &handle {
                 Some(h) => {
                     let deadline = chrono::Utc::now() + chrono::Duration::seconds(EXIT_WAIT_SECS);
-                    wait_runner_exit(state, h, deadline).await
+                    let Some(exited) = wait_runner_exit(state, scope, intent, h, deadline).await
+                    else {
+                        return;
+                    };
+                    exited
                 }
                 None => true,
             };
@@ -1714,6 +1689,9 @@ pub fn build_runner_env(
         ("FLUIDBOX_MODEL".into(), run_spec.model.clone()),
         ("FLUIDBOX_WORKSPACE".into(), "/workspace".into()),
     ];
+    if let Some(level) = &run_spec.reasoning_effort {
+        env.push(("FLUIDBOX_REASONING_EFFORT".into(), level.clone()));
+    }
     env.extend(crate::harness::runner_env(
         &run_spec.harness,
         control_url,
@@ -1726,7 +1704,12 @@ pub fn build_runner_env(
     if !run_spec.capabilities.is_empty() || !run_spec.brokered.is_empty() {
         env.push((
             "FLUIDBOX_CAPABILITIES".into(),
-            runner_capability_manifest(&run_spec.capabilities, &run_spec.brokered).to_string(),
+            runner_capability_manifest(
+                &run_spec.capabilities,
+                &run_spec.brokered,
+                crate::harness::needs_sandbox_schemas(&run_spec.harness),
+            )
+            .to_string(),
         ));
     }
     // Forward the logging knobs so ONE setting governs both halves of a run.
@@ -1900,6 +1883,7 @@ pub fn env_size_breakdown(env: &[(String, String)]) -> String {
 fn runner_capability_manifest(
     capabilities: &[fluidbox_core::capability::FrozenBundle],
     brokered: &[fluidbox_core::spec::BrokeredSurface],
+    sandbox_schemas: bool,
 ) -> serde_json::Value {
     use fluidbox_core::capability::CapabilityServer;
     let mut servers: Vec<serde_json::Value> = capabilities
@@ -1910,10 +1894,19 @@ fn runner_capability_manifest(
                 name,
                 command,
                 args,
+                tools,
                 ..
-            } => serde_json::json!({
-                "class": "sandbox", "name": name, "command": command, "args": args,
-            }),
+            } => {
+                let mut server = serde_json::json!({
+                    "class": "sandbox", "name": name, "command": command, "args": args,
+                });
+                if sandbox_schemas {
+                    server["tools"] = tools.iter().map(|t| serde_json::json!({
+                        "name": t.name, "description": t.description, "input_schema": t.input_schema,
+                    })).collect();
+                }
+                server
+            }
             CapabilityServer::Brokered { name, tools, .. } => serde_json::json!({
                 "class": "brokered", "name": name,
                 "tools": tools.iter().map(|t| serde_json::json!({
@@ -2029,14 +2022,8 @@ async fn materialize_workspace(
             (ws, Some(clone_url.clone()), r#ref.clone())
         }
         WorkspaceSpec::Scratch => {
-            // A scratch workspace so the agent still has somewhere to write.
-            let dir = data_dir
-                .join("workspaces")
-                .join(session_id.to_string())
-                .join("repo");
-            std::fs::create_dir_all(&dir)?;
             let ws = tokio::task::spawn_blocking(move || {
-                fluidbox_workspace::materialize_local(&data_dir, session_id, &dir)
+                fluidbox_workspace::materialize_scratch(&data_dir, session_id)
             })
             .await??;
             (ws, None, None)

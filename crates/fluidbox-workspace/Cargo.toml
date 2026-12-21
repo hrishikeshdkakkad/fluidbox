@@ -34,6 +34,8 @@ uuid = { workspace = true }
 # auditable-in-one-place extraction. gzip (miniz_oxide, pure Rust) over zstd
 # keeps the collector a trivially static musl binary — no zstd-sys C toolchain.
 tar = "0.4"
+once_cell = "1"
+tempfile = "3"
 flate2 = "1"
 
 # `store` feature only — see the feature comment above.

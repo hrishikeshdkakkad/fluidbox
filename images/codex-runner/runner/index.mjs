@@ -20,6 +20,7 @@
 //     POST /v1/responses, session token as the bearer).
 
 import { spawn } from "node:child_process";
+import { canGateExec, oneShotApproval } from "./exec-approval.mjs";
 import path from "node:path";
 import fs from "node:fs";
 import {
@@ -241,9 +242,9 @@ async function handleServerRequest(msg) {
 
 async function decideExec(id, params) {
   const key = params.approvalId || params.itemId;
-  // A model-proposed execpolicy / network amendment is an attempt to persist
-  // trust — refuse outright (never let the trust set grow).
-  if (params.proposedExecpolicyAmendment != null || params.proposedNetworkPolicyAmendments != null) {
+  // Codex can attach an optional execpolicy suggestion to an ordinary
+  // approval. Gate the command only if a one-shot decision is still possible.
+  if (!canGateExec(params)) {
     rpcSend({ id, result: { decision: "decline" } });
     return;
   }
@@ -290,14 +291,7 @@ async function decideFileChange(id, params) {
 // (never substitute a session grant). Returns the {decision} result object.
 async function gate(callId, tool, input, availableDecisions) {
   const verdict = await client.requestPermission(tool, input, callId);
-  const allow = !!(verdict && verdict.decision === "allow");
-  if (!allow) return { decision: "decline" };
-  if (Array.isArray(availableDecisions) && !availableDecisions.includes("accept")) {
-    // The server allowed it, but codex won't take a plain accept here — never
-    // escalate to acceptForSession; decline (the agent can retry differently).
-    return { decision: "decline" };
-  }
-  return { decision: "accept" };
+  return oneShotApproval(verdict, availableDecisions);
 }
 
 // ─── Notifications → the timeline (deltas suppressed) ─────────────────────
@@ -417,7 +411,7 @@ function spawnCodex() {
     // are the boundary (claude parity). Governance is unchanged — untrusted +
     // the universal execpolicy rule still force every exec through the gate.
     "-c", "sandbox_mode=danger-full-access",
-    "-c", "model_reasoning_effort=low",
+    "-c", `model_reasoning_effort=${env.REASONING_EFFORT || "low"}`,
     // Writable runtime state OUTSIDE the read-only CODEX_HOME.
     "-c", "sqlite_home=/opt/fluidbox-codex/state",
     "-c", "log_dir=/opt/fluidbox-codex/state/log",

@@ -46,27 +46,44 @@ pub fn price_for(model: &str) -> Option<ModelPrice> {
         output_per_mtok: output,
         cache_write_per_mtok: 0.0,
     };
-    // Rates are per-MTok USD, effective 2026-07 (Anthropic + OpenAI public
-    // list prices; the facade tee is the primary meter — the LiteLLM
-    // callback stays a stub). Estimates: correct as list prices move. The
-    // gpt-5 catch-all deliberately charges the BIG-tier rate so any
-    // unrecognized gpt-5 variant OVER-estimates — fail-safe for the cost
-    // budget (an unknown model stops the run earlier, never later). A model
-    // family we don't know at all returns None → the run leans on token /
-    // wall-clock / tool-call budgets instead.
+    // Standard USD per million tokens. Match these models and dated snapshots
+    // before applying the approximate family fallbacks for other models.
+    // https://platform.claude.com/docs/en/about-claude/pricing
+    // https://developers.openai.com/api/docs/pricing (short-context rates)
+    let id = m.rsplit('/').next().unwrap_or(&m);
+    let matches = |name: &str| {
+        id == name
+            || id.strip_prefix(name).is_some_and(|suffix| {
+                suffix.starts_with('-') && suffix.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            })
+    };
+    if matches("claude-sonnet-4-6") || matches("claude-sonnet-4.6") {
+        return Some(anthropic(3.0, 15.0));
+    }
+    for (name, input, output) in [
+        ("gpt-5.4-mini", 0.75, 4.5),
+        ("gpt-5.4", 2.5, 15.0),
+        ("gpt-5.5", 5.0, 30.0),
+        ("gpt-5.6-sol", 5.0, 30.0),
+        ("gpt-5.6-terra", 2.0, 12.0),
+        ("gpt-5.6-luna", 0.2, 1.2),
+    ] {
+        if matches(name) {
+            return Some(openai(input, output));
+        }
+    }
     let p = if m.contains("opus-4") {
         anthropic(5.0, 25.0)
     } else if m.contains("sonnet-5") || m.contains("sonnet-4") {
         anthropic(2.0, 10.0)
     } else if m.contains("haiku-4") {
         anthropic(1.0, 5.0)
-    } else if m.starts_with("gpt-5") && m.contains("mini") {
-        // gpt-5.4-mini — the codex default (cheap tier).
-        openai(0.25, 2.0)
-    } else if m.starts_with("gpt-5") {
-        // gpt-5.4 / 5.5 / 5.6-{luna,sol,terra} + unknown gpt-5* → big-tier
-        // (conservative upper bound).
-        openai(1.25, 10.0)
+    } else if id.starts_with("gpt-5") && id.contains("mini") {
+        openai(0.75, 4.5)
+    } else if id.starts_with("gpt-5") {
+        // Charge an unrecognized variant the highest listed gpt-5 rate, so
+        // the cost budget stops a run early rather than late.
+        openai(5.0, 30.0)
     } else {
         return None;
     };
@@ -110,8 +127,26 @@ mod tests {
             cache_write_tokens: 1_000_000, // never charged on OpenAI
         };
         let c = estimate_cost_usd("gpt-5.4-mini", &u).unwrap();
-        // 0.25 + 0.5*2.0 + 2.0*0.025 + 0
-        assert!((c - 1.30).abs() < 1e-9);
+        // 0.75 + 0.5*4.5 + 2.0*0.075 + 0
+        assert!((c - 3.15).abs() < 1e-9);
+        assert_eq!(
+            estimate_cost_usd("openai/gpt-5.4-mini-2026-03-17", &u),
+            Some(c)
+        );
+    }
+
+    #[test]
+    fn sonnet_46_includes_both_cache_prices() {
+        let u = UsageDelta {
+            input_tokens: 1_000_000,
+            output_tokens: 500_000,
+            cache_read_tokens: 2_000_000,
+            cache_write_tokens: 1_000_000,
+        };
+        for name in ["claude-sonnet-4-6", "anthropic/claude-sonnet-4-6-20260217"] {
+            let cost = estimate_cost_usd(name, &u).unwrap();
+            assert!((cost - 14.85).abs() < 1e-9);
+        }
     }
 
     #[test]

@@ -27,14 +27,14 @@ export function HarnessPicker({
           disabled={!h.available}
           className={`opt ${value === h.id ? "on" : ""} ${h.available ? "" : "off"}`}
           onClick={() => h.available && onChange(h.id)}
-          title={h.available ? undefined : "Not available yet"}
+          title={h.available ? undefined : "Unavailable on this deployment"}
         >
           <span className="t">
             {h.display_name}
             {value === h.id ? (
               <span className="selected-label">Selected</span>
             ) : !h.available ? (
-              <span className="badge">soon</span>
+              <span className="badge">unavailable</span>
             ) : null}
           </span>
           <div className="id">{h.id}</div>
