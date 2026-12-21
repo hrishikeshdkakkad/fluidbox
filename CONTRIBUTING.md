@@ -48,7 +48,7 @@ just dev                # Postgres + LiteLLM gateway + Rust server + dashboard
 
 `just setup` is idempotent — re-run it anytime; it only fills placeholders and never overwrites values you set. When anything misbehaves, run **`just doctor`**: it validates every documented gotcha and prints the exact fix per failure. Its last line tells you whether the stack can merely boot or can actually run an agent.
 
-`just setup` and `./fluidbox quickstart` build one stack, not two: the same `.env`, the same Postgres container, the same port. The one difference is the model path. `.env.example` routes model calls through the LiteLLM gateway (needed for the Codex harness and tenant keys); a `.env` the quickstart creates points the control plane straight at Anthropic. `LLM_UPSTREAM_URL` in `.env` is the switch.
+`just setup` and `./fluidbox quickstart` build one stack, not two: the same `.env`, the same Postgres container, the same port. The one difference is the model path. `.env.example` routes model calls through the LiteLLM gateway (needed for tenant keys); a `.env` the quickstart creates points the control plane straight at Anthropic. `LLM_UPSTREAM_URL` in `.env` is the switch.
 
 The traps doctor checks for (all documented inline in `.env.example`):
 
@@ -66,7 +66,7 @@ just check    # cargo fmt + clippy -D warnings + cargo test + web build — must
 just e2e      # full acceptance suite — run it if you touched the permission/approval/trigger path
 ```
 
-CI runs all of that against a real Postgres **plus** the no-model e2e suite (it builds both runner images) and `cargo deny check` (advisories + licenses; config in `deny.toml`). The live model tiers never run in CI — they cost real credits and stay a local, maintainer-triggered concern (`just e2e` with keys in `.env`).
+CI runs all of that against a real Postgres, **plus** the hermetic acceptance suites (identity, bindings, secrets, hardening, scale), an offline contract test of the Codex, fx, Pi and Perplexity images, the gate proof on the Claude image, and `cargo deny check` (advisories + licenses; config in `deny.toml`). The rest of the no-model e2e suite runs only when a maintainer starts it. The live model tiers never run in CI — they cost real credits and stay a local, maintainer-triggered concern (`just e2e` with keys in `.env`).
 
 Notes:
 
@@ -82,7 +82,7 @@ Notes:
 1. Fork and create a topic branch from `main`.
 2. Keep PRs small and focused — one logical change per PR.
 3. Follow [Conventional Commits](https://www.conventionalcommits.org) as used throughout the history: `feat(server): …`, `fix(codex): …`, `docs: …`, `chore(db): …`.
-4. Update documentation when behavior changes (`README.md`, `docs/`, `.env.example` comments) and add a line to `CHANGELOG.md` under **Unreleased** for user-visible changes.
+4. Update documentation when behavior changes (`README.md`, `docs/`, `.env.example` comments) and run `just docs-sync` after editing `docs/`. Leave `CHANGELOG.md` alone: release-please writes it from your commit messages.
 5. Open the PR — the template will walk you through the checklist. CI must be green.
 
 ### Where things live

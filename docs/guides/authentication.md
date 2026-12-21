@@ -126,10 +126,11 @@ provider key inside a sandbox, ever.
 
 Being straight about what this does and does not buy:
 
-- A same-uid child process can still read the runner's *initial* environment
-  via `/proc/<pid>/environ`. Both runners delete the token from the environment
-  before spawning anything, so the scrub covers spawned processes — true
-  process isolation is a follow-up.
+- The `control` token reaches the runner on a file descriptor and never appears
+  in its environment, so it cannot be read from `/proc/<pid>/environ`. The
+  `tool` and `llm` tokens do arrive in the environment, and a process running as
+  the same user can also inspect the runner's memory. True process isolation is
+  a follow-up.
 - Docker's device host is explicitly not a security boundary.
 - An **old pinned runner image on a new server is unsupported.** Current
   runner libraries abort loudly with a diagnostic on the timeline, but that

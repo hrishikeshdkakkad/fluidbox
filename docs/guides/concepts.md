@@ -8,7 +8,7 @@ mistakes.
 ## Agent → revision
 
 An **agent** is a stable identity: a name and a history. Everything that
-defines behavior — harness, model, **system prompt**, policy reference,
+defines behavior — harness, model, reasoning effort, **system prompt**, policy reference,
 budget ceilings, capability pins, connection requirements, default
 workspace — lives on a **revision**, and revisions are **append-only**.
 "Editing" an agent means appending a revision; nothing is ever mutated, so a
@@ -59,16 +59,18 @@ storage boundary).
 When the verdict is `approve`, the run pauses (`awaiting_approval`) until a
 human decides — once, for the session, or deny. Decisions are idempotent by
 `(session_id, tool_call_id)`; an unanswered approval expires to **deny**
-(human absence narrows permissions, never widens them). Autonomous mode does
+(human absence narrows permissions, never widens them), and cancelling the
+run closes it. Autonomous mode does
 not bypass any of this: the `approve` verdict is rewritten to the policy's
 fallback *inside* the engine, and both verdicts are recorded. See
 [Approvals](./approvals.md).
 
 ## Budgets
 
-Cost (USD), tokens, wall-clock, and tool calls, frozen per run. Model usage
-is **measured, not estimated** — the LLM facade meters the streamed response
-as it passes through and enforces the stop server-side. A run that hits a
+Cost (USD), tokens, wall-clock, and tool calls, frozen per run. Token usage
+is **measured** — the LLM facade meters the streamed response as it passes
+through and enforces the stop server-side. Dollar cost applies published list
+prices to those tokens, so it can differ from your invoice. A run that hits a
 budget ends `budget_exceeded`, and the spend that ended it is in the ledger.
 
 ## Capabilities and connections
@@ -104,7 +106,7 @@ A run's working tree. `local_copy` copies a path; `git_repository` fetches
 through a connection's credential — **control-plane-side, before the agent
 exists**. The sandbox only ever sees a bind-mounted copy at `/workspace`;
 the original repository is never touched, and the workload needs no network
-egress.
+access to get it.
 
 ## The four planes
 
@@ -116,6 +118,6 @@ authenticated by webhook signature.
 
 ## Where to go next
 
-- [Getting started](./getting-started.md) — a governed run in five minutes
+- [Getting started](./getting-started.md) — your first governed run
 - [Runs & the timeline](./runs.md) — the lifecycle in detail
 - [Security model](./security.md) — why the sandbox holds no secrets

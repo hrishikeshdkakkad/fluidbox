@@ -264,16 +264,16 @@ export default function HomePage() {
         </div>
         <div className="st-stats">
           <div className="st-stat">
-            <strong>850</strong>
-            <span>tests, green in seconds</span>
+            <strong>1,250+</strong>
+            <span>backend tests on every change</span>
           </div>
           <div className="st-stat">
-            <strong>10</strong>
-            <span>end-to-end suites against live sandboxes</span>
+            <strong>13</strong>
+            <span>end-to-end acceptance phases</span>
           </div>
           <div className="st-stat">
-            <strong>2</strong>
-            <span>agent harnesses supported today</span>
+            <strong>5</strong>
+            <span>agent runtimes behind one contract</span>
           </div>
           <div className="st-stat">
             <strong>0</strong>

@@ -37,7 +37,7 @@ exactly one subscription and poll the runs it created.
 
 Status codes mean what they say (`400` invalid body, `401` missing or bad
 credential, `403` authenticated but not allowed, `404`, `409` conflict —
-idempotency and concurrency collisions). One deliberately stable machine
+idempotency and concurrency collisions, `429` run queue full). One deliberately stable machine
 code exists: `wrong_audience`, returned when a sandbox token is used outside
 its audience; runners key their fatal abort on that exact string.
 
@@ -69,10 +69,10 @@ curl -sX POST "$FLUIDBOX_URL/v1/sessions" \
 {
   "session": {
     "id": "0198f2…",
-    "status": "initializing",
+    "status": "created",
     "agent_id": "0198e1…",
     "task": "Review the diff on branch fix/timeouts.",
-    "autonomy": "governed",
+    "autonomy": "supervised",
     "created_at": "2026-07-30T12:00:00Z"
   }
 }
@@ -107,6 +107,16 @@ Writes are safe to retry: approval decisions are idempotent by
 `(session_id, tool_call_id)`, trigger invocations by idempotency key, and
 webhook redeliveries heal partial fan-outs instead of duplicating runs.
 
+To avoid acting on something that changed under you, send `base_rev` when you
+append an agent revision and `expected_rev` when you start a run. Either returns
+`409` if the agent has moved on.
+
+## Health
+
+`GET /v1/health` answers while the process is up. `GET /v1/health/ready` returns
+`503` when the database is unreachable, so point load balancers at it. Its
+`provider_ok` field reports the sandbox provider without affecting the status.
+
 ## The reference
 
 - **[Operation index](/docs/api/reference)** — every endpoint across the
@@ -116,9 +126,9 @@ webhook redeliveries heal partial fan-outs instead of duplicating runs.
 - **[`openapi.yaml`](/docs/openapi.yaml)** — the raw OpenAPI 3.1 document;
   feed it to a generator or an agent.
 
-The description is linted in CI against the same rules the reference is
-built with — when the Rust surface changes, the spec changes in the same
-commit or the build goes red.
+A test compares the description with the routes the server registers, so a
+route that is added, removed or renamed without updating the spec fails the
+build.
 
 ## Next
 

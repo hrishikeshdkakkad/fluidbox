@@ -16,7 +16,7 @@ crates/fluidbox-server     /v1 API · gate · approvals · broker · facade · S
 crates/fluidbox-db         Postgres repositories · migrations · RLS floor
 crates/fluidbox-provider   sandbox lifecycles (Docker · Kubernetes)
 crates/fluidbox-cli        drive runs from the terminal
-images/                    both runner images + the shared runner contract
+images/                    the runner images + the shared runner contract
 apps/web                   dashboard · this site · the docs you're reading
 deploy/                    compose stacks · Helm chart (OCI-published)
 docs/                      guides · OpenAPI 3.1 · threat model · runbooks
@@ -70,7 +70,7 @@ export default function OpenSourcePage() {
               The <Link href="/docs/docker">Docker eval stack</Link> is one
               compose command against published images. The{" "}
               <Link href="/docs/kubernetes">Helm chart</Link> is the
-              production shape — sandboxes as Jobs with admission-gated
+              production shape — sandboxes as Pods with admission-gated
               deny-all egress, the runner contract on a separate listener. The
               multi-user hosted posture (per-org SSO, tenant isolation with a
               row-level-security floor, KMS envelope sealing) ships in the
