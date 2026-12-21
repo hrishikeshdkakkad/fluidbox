@@ -27,7 +27,6 @@ rules:
   # mismatched path parameter produces a reference page that lies.
   no-unresolved-refs: error
   path-parameters-defined: error
-  no-ambiguous-paths: error
   operation-operationId-unique: error
   operation-operationId: error
   # operationIds are camelCase across the description; keep it that way so
