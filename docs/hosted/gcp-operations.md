@@ -317,6 +317,26 @@ instance restart).
 There is no public IP. To get a shell, use the Cloud SQL proxy from a pod inside
 the VPC, or `gcloud sql connect` from a machine with Private Service Access.
 
+### Upgrading LiteLLM {#litellm-upgrade}
+
+The image is pinned in `deploy/`. LiteLLM applies its own migrations at start,
+to its own database. Before deploying a new version:
+
+1. Back up the instance. An image rollback does not undo a LiteLLM migration.
+2. Read the release notes of every version you cross.
+3. Restore the `litellm` database to a copy and dry-run the target image
+   against it. Run this where the copy is reachable:
+
+   ```bash
+   docker run --rm -e DATABASE_URL="$COPY_URL" "$TARGET_IMAGE" --check_migrations_against_existing_data
+   ```
+
+4. Deploy, then start one run in an existing organization. It must succeed with
+   the tenant key minted before the upgrade.
+
+If tenant keys are lost, issue new ones with
+`POST /v1/admin/orgs/{slug}/llm-key/rotate`.
+
 ### Restoring
 
 ```

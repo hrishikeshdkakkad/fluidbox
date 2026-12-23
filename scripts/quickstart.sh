@@ -282,7 +282,7 @@ services() {
     case "$up_url" in
       http://127.0.0.1:4000*|http://localhost:4000*)
         if ! curl -fsS -m 2 "$up_url/health/liveliness" >/dev/null 2>&1; then
-          docker image inspect "${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-stable}" >/dev/null 2>&1 \
+          docker image inspect "${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3}" >/dev/null 2>&1 \
             || dim "pulling the LiteLLM gateway image (about 3 GB — your .env routes model calls through it); progress below"
           "${COMPOSE[@]}" up -d litellm || die "the LiteLLM gateway container did not start." "Inspect it:  docker logs deploy-litellm-1"
           printf "  waiting for the gateway to accept requests "

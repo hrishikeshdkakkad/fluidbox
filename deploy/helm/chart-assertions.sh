@@ -216,7 +216,6 @@ guard "tenant mode cannot default to a missing in-pod upstream" --set llm.keyMod
 # tenant_llm_keys_required on every model call. These assertions pin the wiring
 # and the two guards that stop the broken combinations from rendering at all.
 tenant="$(render --set litellm.enabled=true --set litellm.database.enabled=true \
-  --set litellm.image=ghcr.io/berriai/litellm-database:main-stable \
   --set llm.keyMode=tenant --set 'llm.tenant.models[0]=claude-haiku-4-5' \
   -s templates/server.yaml)"
 grep -qF '{ name: FLUIDBOX_LLM_KEY_MODE, value: "tenant" }' <<<"$tenant" \
@@ -224,7 +223,7 @@ grep -qF '{ name: FLUIDBOX_LLM_KEY_MODE, value: "tenant" }' <<<"$tenant" \
 grep -qF '{ name: FLUIDBOX_LLM_TENANT_MODELS, value: "claude-haiku-4-5" }' <<<"$tenant" \
   || fail "llm.tenant.models did not reach FLUIDBOX_LLM_TENANT_MODELS"
 lldb="$(render --set litellm.enabled=true --set litellm.database.enabled=true \
-  --set litellm.image=ghcr.io/berriai/litellm-database:main-stable -s templates/litellm.yaml)"
+  -s templates/litellm.yaml)"
 grep -qF 'STORE_MODEL_IN_DB' <<<"$lldb" \
   || fail "litellm.database.enabled must set STORE_MODEL_IN_DB"
 grep -qF 'key: "LITELLM_DATABASE_URL"' <<<"$lldb" \
@@ -234,8 +233,15 @@ grep -qF '/health/readiness' <<<"$lldb" \
 
 guard "llm.keyMode=tenant against the STATELESS bundled LiteLLM must fail (/key/generate 404s)" \
   --set litellm.enabled=true --set llm.keyMode=tenant
-guard "litellm.database.enabled on the non-database image variant must fail (no prisma, no key store)" \
-  --set litellm.enabled=true --set litellm.database.enabled=true
+for image in ghcr.io/berriai/litellm:main-stable ghcr.io/berriai/litellm:latest \
+             ghcr.io/berriai/litellm registry.test:5000/litellm; do
+  guard "a floating LiteLLM image must fail ($image)" --set litellm.enabled=true --set "litellm.image=$image"
+done
+for image in ghcr.io/berriai/litellm:v1.114.2 registry.test:5000/litellm:1.114.2 \
+             "registry.test:5000/litellm@sha256:$(printf 'a%.0s' {1..64})"; do
+  render --set litellm.enabled=true --set "litellm.image=$image" -s templates/litellm.yaml >/dev/null \
+    || fail "a pinned LiteLLM image must render ($image)"
+done
 guard "an unknown llm.keyMode must fail" --set llm.keyMode=bogus
 
 # The dashboard needs a readiness probe or every rollout serves 502s while

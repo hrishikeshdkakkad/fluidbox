@@ -245,6 +245,10 @@ sys.exit(1)' "$cred" 2>/dev/null; then
     ok "OPENAI_API_KEY set"; have_model_key=1
   fi
 
+  case "$(env_get "$ENV" LITELLM_IMAGE)" in
+    ""|*@sha256:*) ;;
+    *) warn "LITELLM_IMAGE in .env is not pinned to a digest" "remove the line to use the version pinned in deploy/, then: just gateway-up";;
+  esac
   litellm=$(env_get "$ENV" LITELLM_MASTER_KEY)
   case "$litellm" in
     ""|sk-litellm-change-me) warn "LITELLM_MASTER_KEY is the placeholder" "works locally (server and gateway share .env) but generate a real one: just setup";;

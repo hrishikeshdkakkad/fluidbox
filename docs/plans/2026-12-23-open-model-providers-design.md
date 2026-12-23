@@ -104,7 +104,7 @@ A run with a cost budget is refused at creation if its model has no price.
 
 | Step | Delivers | Done when |
 |---|---|---|
-| **0. LiteLLM image** | Pin the image by digest everywhere, refuse floating tags in the chart, and update the guard that requires `litellm-database` in the name | No floating tag remains, and a hosted run works on the pinned image |
+| **0. LiteLLM image** (code done, not deployed) | One image pinned by digest everywhere. The chart refuses floating tags | A hosted run works on the pinned image |
 | **1. Two sources** | §3 on fx and Pi | Inkling 2 Small and Nemotron 3 Ultra on Fireworks, and Inkling 2 Mini or Nemotron 3.5 Lightning on a self-hosted server, each fix the quickstart repo. Recorded cost matches a hand calculation |
 | **2. Readiness check** | Ten real maintenance tasks run on the small self-hosted model | At least half succeed. If not, the trial uses a larger model or Fireworks |
 | **3. Trial** | Five security-conscious teams run it on their own repositories | Two weeks after setup, we know how many still use it without being prompted |

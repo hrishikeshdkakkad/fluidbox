@@ -192,8 +192,7 @@ claim overrides are needed.
 `FLUIDBOX_REQUIRE_SSO=1` combined with the default `FLUIDBOX_LLM_KEY_MODE=shared`
 makes the LLM facade answer **`503 tenant_llm_keys_required` on every model
 call**. Multi-user mode therefore *requires* `keyMode: tenant`, which requires
-LiteLLM backed by its own Postgres, which requires the `litellm-database` image
-variant. All three are wired, and the chart now **refuses to render** any
+LiteLLM backed by its own Postgres. Both are wired, and the chart now **refuses to render** any
 combination that is missing one — a control plane where no run can reach a model
 is not a degraded deployment, it is a non-functional one.
 

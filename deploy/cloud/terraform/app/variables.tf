@@ -53,9 +53,9 @@ variable "require_sso" {
 }
 
 variable "litellm_image" {
-  description = "DB-backed LiteLLM image (the -database variant carries the prisma client that /key/* virtual keys need). Pin a digest for production parity with the compose files."
+  description = "LiteLLM image, pinned to the same digest as the compose files and the chart. It migrates its own database at boot when DATABASE_URL is set, which /key/* virtual keys need."
   type        = string
-  default     = "ghcr.io/berriai/litellm-database:main-stable"
+  default     = "ghcr.io/berriai/litellm:v1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3"
 }
 
 variable "llm_tenant_models" {

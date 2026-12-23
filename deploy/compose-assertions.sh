@@ -164,6 +164,20 @@ else
       "fix: - \"127.0.0.1:3000:3000\""
 fi
 
+# ── LiteLLM is one pinned image everywhere ──────────────────────────────────
+#
+# The gateway holds the real provider keys, so what runs must change only with a
+# commit. The reference is repeated in compose, Helm, Terraform and a script;
+# this fails when one is left behind or goes back to a floating tag.
+litellm_refs=$(grep -rhoE 'ghcr\.io/berriai/litellm[A-Za-z0-9_-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]+)?' \
+  deploy scripts .env.example --exclude='*-assertions.sh' | sort -u)
+if [ "$(printf '%s\n' "$litellm_refs" | wc -l)" -eq 1 ] \
+   && printf '%s' "$litellm_refs" | grep -qE ':v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$'; then
+  ok "every LiteLLM reference is $litellm_refs"
+else
+  bad "LiteLLM references must be one image, pinned as :vX.Y.Z@sha256:<digest>" "$litellm_refs"
+fi
+
 # ── 4. Every file must still PARSE ─────────────────────────────────────────
 #
 # Learned the hard way while writing the assertions above: a required-variable
