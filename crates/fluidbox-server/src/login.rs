@@ -125,7 +125,7 @@ const NEGATIVE_KID_CAP: usize = 1024;
 
 impl OidcRuntime {
     /// Fixed-window: true while this window's count is within `limit`.
-    async fn allow(&self, key: &str, limit: u32) -> bool {
+    pub(crate) async fn allow(&self, key: &str, limit: u32) -> bool {
         let minute = Utc::now().timestamp() / 60;
         let mut m = self.rate.lock().await;
         if m.len() >= RATE_MAP_CAP && !m.contains_key(key) {
@@ -340,7 +340,7 @@ pub(crate) fn client_ip(
     }
 }
 
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -357,7 +357,7 @@ fn html_escape(s: &str) -> String {
 
 /// Browser-facing page with the hostile-input policy: strict CSP, no-store,
 /// no-referrer, `DENY`. `body_html` is caller-built from escaped pieces.
-fn page(
+pub(crate) fn page(
     status: StatusCode,
     title: &str,
     body_html: &str,
@@ -528,7 +528,7 @@ fn validate_redirect_to(raw: &str) -> Option<String> {
     Some(raw.to_string())
 }
 
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.is_empty() || bytes.len() > 63 {
         return false;
@@ -1311,7 +1311,7 @@ pub async fn login_page(Query(p): Query<EntryParams>) -> Response {
     )
 }
 
-fn form_urlencode(s: &str) -> String {
+pub(crate) fn form_urlencode(s: &str) -> String {
     let mut url = reqwest::Url::parse("http://x.invalid").expect("static");
     url.query_pairs_mut().append_pair("x", s);
     url.query()

@@ -28,7 +28,7 @@ fn clamp_ttl(requested: Option<i64>) -> i64 {
 
 /// `fbx_pat_<64 hex>` — 32 bytes of OS entropy, same style as the other
 /// fluidbox tokens (the `fbx_pat_` prefix is redacted in the ledger).
-fn mint_token() -> String {
+pub(crate) fn mint_token() -> String {
     let mut buf = [0u8; 32];
     getrandom::fill(&mut buf).expect("OS RNG is available");
     format!("fbx_pat_{}", hex::encode(buf))
