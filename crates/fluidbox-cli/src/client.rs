@@ -31,6 +31,9 @@ pub fn start_hint(cli: &str, launcher: bool) -> String {
     }
 }
 
+/// The same, for a server on another machine: nothing to start from here.
+const REMOTE_HINT: &str = "check the address and your network connection";
+
 pub fn unreachable_message(url: &str, hint: &str) -> String {
     format!("cannot reach the fluidbox control plane at {url} — nothing answered.\n  {hint}")
 }
@@ -64,7 +67,28 @@ impl Client {
     }
 
     fn hint(&self) -> String {
-        start_hint(&self.cli, self.launcher)
+        if crate::auth::is_loopback(&self.url) {
+            start_hint(&self.cli, self.launcher)
+        } else {
+            REMOTE_HINT.to_string()
+        }
+    }
+
+    /// Whether this is a person's own token rather than a deployment's admin
+    /// token. The server decides what either may do; this only picks the words.
+    pub fn is_personal(&self) -> bool {
+        self.token.starts_with("fbx_pat_")
+    }
+
+    fn explain(&self, status: u16, body: &str) -> String {
+        if status == 401 && self.is_personal() {
+            return format!(
+                "your sign-in to {} has expired or was revoked. Sign in again:  {} login",
+                crate::auth::host(&self.url),
+                self.cli
+            );
+        }
+        explain_status(status, body, &self.url, &self.hint())
     }
 
     fn transport(&self, e: reqwest::Error) -> anyhow::Error {
@@ -119,12 +143,7 @@ impl Client {
         let status = res.status();
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
-            return Err(anyhow!(explain_status(
-                status.as_u16(),
-                &body,
-                &self.url,
-                &self.hint()
-            )));
+            return Err(anyhow!(self.explain(status.as_u16(), &body)));
         }
         Ok(res)
     }
@@ -133,12 +152,7 @@ impl Client {
         let status = res.status();
         let text = res.text().await.map_err(|e| self.transport(e))?;
         if !status.is_success() {
-            return Err(anyhow!(explain_status(
-                status.as_u16(),
-                &text,
-                &self.url,
-                &self.hint()
-            )));
+            return Err(anyhow!(self.explain(status.as_u16(), &text)));
         }
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }

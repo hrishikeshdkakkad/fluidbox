@@ -114,6 +114,13 @@ jobs:
           # on ubuntu-latest for the Dex container.
           FLUIDBOX_SERVER_BIN: ${{ github.workspace }}/target/debug/fluidbox-server
         run: bash scripts/identity-e2e.sh
+      # `fluidbox login` + the interactive session: the real CLI on a
+      # pseudo-terminal. Builds with the null provider, so it runs LAST: the
+      # suites above must exercise the ordinary binary.
+      - name: CLI sign-in and session acceptance
+        env:
+          PGBASE: postgres://postgres:postgres@127.0.0.1:5432
+        run: bash scripts/e2e-cli-session.sh
 
   # Phase C acceptance: connection ownership + run resource bindings, driven
   # end-to-end over HTTP against a REAL issuer (Dex) and a bearer-checked fake

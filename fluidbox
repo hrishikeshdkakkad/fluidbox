@@ -3,6 +3,7 @@
 #
 #   ./fluidbox quickstart                       first run: local stack + a real agent on a sample repo
 #   ./fluidbox run --repo <path> --task "…"     your repo, your task
+#   ./fluidbox                                  once set up: a prompt to type tasks into
 #   ./fluidbox show | diff | apply              inspect, read, and take a run's result
 #   ./fluidbox up | status | logs | down        the local stack
 #
@@ -49,14 +50,19 @@ case "${1:-}" in
     exec bash "$ROOT/scripts/quickstart.sh" "$@"
     ;;
   ""|-h|--help|help)
-    stack_help
-    if [ -x "$BIN" ]; then
-      "$BIN" --help | sed -e '1,2d'
+    # Nothing typed, set up, and someone at the keyboard: open the session.
+    if [ -z "${1:-}" ] && [ -x "$BIN" ] && [ -f "$ROOT/.env" ] && [ -t 0 ] && [ -t 1 ]; then
+      : # falls through to the CLI below, which opens it
     else
-      echo "Run commands (run, show, diff, apply, …) appear here once the CLI is built —"
-      echo "\`$FLUIDBOX_CLI_NAME quickstart\` builds it."
+      stack_help
+      if [ -x "$BIN" ]; then
+        "$BIN" --help | sed -e '1,2d'
+      else
+        echo "Run commands (run, show, diff, apply, …) appear here once the CLI is built —"
+        echo "\`$FLUIDBOX_CLI_NAME quickstart\` builds it."
+      fi
+      exit 0
     fi
-    exit 0
     ;;
 esac
 

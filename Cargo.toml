@@ -119,3 +119,8 @@ jsonschema = { version = "0.48", default-features = false }
 # drops `component`, `network` and `user`, so the client cannot enumerate
 # network interfaces or usernames even by accident. MIT.
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+# The interactive `fluidbox` session. rustyline edits the prompt line (history,
+# completion); rustix polls stdin so an approval prompt can be withdrawn without
+# leaving a blocked read behind to swallow the next message. MIT.
+rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
+rustix = { version = "1.1.7", features = ["event", "stdio", "termios"] }
