@@ -92,6 +92,42 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "text": "- Concepts — the object model in ten minutes - Authentication — which of the four credentials you actually want - The permission gate — what the agent is allowed to do, and in what order that is decided - Triggers — invoke runs from an API call, a clock, or a pull request"
  },
  {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "",
+  "text": "Install it, type fluidbox, and say what you want done. The agent runs on the server; your terminal shows it working and asks you when it needs approval."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Install",
+  "text": "macOS and Linux, without sudo: curl -fsSL https://raw.githubusercontent.com/hrishikeshdkakkad/fluidbox/main/install.sh sh It installs to ~/.local/bin. Downloads are attached to each release, starting with the first one after 0.8.0. From a checkout, ./fluidbox is the same CLI and signs you in to the local server by itself."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Sign in",
+  "text": "fluidbox login --url https://fluidbox.example.com Your browser opens, shows who you are signed in as and which computer is asking, and you approve. Later commands use that server until you sign in to another. fluidbox whoami shows where you are, and fluidbox logout signs out on this computer. A server without user accounts has no browser sign-in. Give it the admin token instead: fluidbox login --url http://127.0.0.1:8787 --with-token < token-file Sign-ins are kept in ~/.fluidbox/credentials.json, readable only by you. Each token is used only for the server that issued it."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "A session",
+  "text": "$ fluidbox fluidbox fluidbox.example.com claude-fixer each message starts a fresh run · /help for commands · Ctrl-D to leave › check the disk health of this computer Each message starts a fresh run. The agent does not remember the previous message, so say everything it needs in one. Command What it does --- --- /agent [name] choose who does the work /device [name\\ off] choose which enrolled computer to work on /repo [owner/name\\ url\\ folder\\ off] choose which code to work on /auto [on\\ off] run without asking for approvals /runs, /show, /watch, /stop look at runs, follow one, stop one /diff, /apply [folder] see what the last run changed, and take it /login, /logout, /help, /exit Tab completes commands, agents and computers. Press Ctrl-C during a run to stop it or to leave it running; a run you leave keeps going on the server. /repo . depends on where the server is. A server on your own computer copies the folder. A server elsewhere cannot read it, so the CLI uses the folder's GitHub remote instead and tells you that unpushed changes are not included."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "One task",
+  "text": "fluidbox \"Summarize what changed in the last release\" --repo acme/api The exit status is 0 if the run completed, 2 if it ended any other way, and 1 if the CLI could not do what was asked. For scripts, fluidbox run has more options and a stable first line; see Runs. A single word is never treated as a task, so a mistyped command does not start a run."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Settings",
+  "text": "Variable Effect --- --- FLUIDBOX_API_URL the server, instead of the one you signed in to FLUIDBOX_ADMIN_TOKEN a token, instead of your sign-in. With no server named it means a local one FLUIDBOX_NO_BROWSER print the sign-in address without opening it FLUIDBOX_CREDENTIALS where sign-ins are kept NO_COLOR plain text"
+ },
+ {
   "slug": "concepts",
   "title": "Concepts",
   "heading": "",
@@ -881,7 +917,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "authentication",
   "title": "Authentication",
   "heading": "Choosing",
-  "text": "You are… Use Header --- --- --- A script, CI job, or backend service Personal access token Authorization: Bearer fbx_pat_… A single-admin or local deployment Admin token Authorization: Bearer … A webhook or scheduler firing one automation Trigger token Authorization: Bearer … A browser Session cookie __Host-fbx_web + x-fluidbox-csrf A sandbox runner Session token Authorization: Bearer fbx_sess_… ---"
+  "text": "You are… Use Header --- --- --- A person at a terminal fluidbox login handled by the CLI A script, CI job, or backend service Personal access token Authorization: Bearer fbx_pat_… A single-admin or local deployment Admin token Authorization: Bearer … A webhook or scheduler firing one automation Trigger token Authorization: Bearer … A browser Session cookie __Host-fbx_web + x-fluidbox-csrf A sandbox runner Session token Authorization: Bearer fbx_sess_… ---"
  },
  {
   "slug": "authentication",
@@ -894,6 +930,12 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "title": "Authentication",
   "heading": "Personal access tokens",
   "text": "The right choice for machine access. Prefix fbx_pat_. curl -sX POST \"$FLUIDBOX_URL/v1/auth/tokens\" \\ -H 'x-fluidbox-csrf: 1' \\ -H 'content-type: application/json' \\ --cookie \"__Host-fbx_web=$SESSION\" \\ -d '{\"name\":\"ci-runner\",\"expires_in\":2592000}' Three properties worth knowing: - Minting requires a browser session. A PAT can never mint another PAT, so a leaked token cannot quietly extend its own lifetime. - Stored as a SHA-256 digest. The value is returned exactly once and cannot be read back. - Scrubbed from the event ledger. The redactor removes fbx_pat_, fbx_web_, and fbx_sess_ values, and there is a test that pins it. Revoke with DELETE /v1/auth/tokens/{id}."
+ },
+ {
+  "slug": "authentication",
+  "title": "Authentication",
+  "heading": "Signing in from the CLI",
+  "text": "fluidbox login gets one of these tokens without you copying it. The CLI listens on a port on your own computer and opens an approval page. When you approve, the browser hands a two-minute, single-use code to that port, and the CLI exchanges it together with a secret only it holds. - The code goes to the computer that approved it. Someone who sends you their sign-in link gains nothing if you approve it. - It still takes a browser session. Signing out before the exchange cancels it. - The token lasts 30 days and appears in GET /v1/auth/tokens as cli: <computer>. fluidbox logout removes it from the computer. To revoke it early, delete it from a browser session."
  },
  {
   "slug": "authentication",

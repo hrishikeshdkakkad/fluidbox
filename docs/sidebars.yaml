@@ -6,6 +6,8 @@
   items:
     - page: guides/getting-started.md
       label: Getting started
+    - page: guides/cli.md
+      label: The CLI
     - page: guides/concepts.md
       label: Concepts
 

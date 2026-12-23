@@ -43,6 +43,7 @@ const publicDir = join(webRoot, "public", "docs");
 // below refuses). Presentation order/grouping lives app-side in nav.ts.
 const GUIDES = [
   { slug: "getting-started", file: "guides/getting-started.md", title: "Getting started" },
+  { slug: "cli", file: "guides/cli.md", title: "The CLI" },
   { slug: "concepts", file: "guides/concepts.md", title: "Concepts" },
   { slug: "agents", file: "guides/agents.md", title: "Agents & revisions" },
   { slug: "runs", file: "guides/runs.md", title: "Runs & the timeline" },

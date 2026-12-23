@@ -8,6 +8,7 @@ mostly about *which* rather than *how*.
 
 | You are… | Use | Header |
 | --- | --- | --- |
+| A person at a terminal | **`fluidbox login`** | handled by the [CLI](./cli.md) |
 | A script, CI job, or backend service | **Personal access token** | `Authorization: Bearer fbx_pat_…` |
 | A single-admin or local deployment | **Admin token** | `Authorization: Bearer …` |
 | A webhook or scheduler firing one automation | **Trigger token** | `Authorization: Bearer …` |
@@ -54,6 +55,21 @@ Three properties worth knowing:
   `fbx_web_`, and `fbx_sess_` values, and there is a test that pins it.
 
 Revoke with `DELETE /v1/auth/tokens/{id}`.
+
+### Signing in from the CLI
+
+`fluidbox login` gets one of these tokens without you copying it. The CLI
+listens on a port on your own computer and opens an approval page. When you
+approve, the browser hands a two-minute, single-use code to that port, and the
+CLI exchanges it together with a secret only it holds.
+
+- **The code goes to the computer that approved it.** Someone who sends you
+  their sign-in link gains nothing if you approve it.
+- **It still takes a browser session.** Signing out before the exchange cancels
+  it.
+- **The token lasts 30 days** and appears in `GET /v1/auth/tokens` as
+  `cli: <computer>`. `fluidbox logout` removes it from the computer. To revoke
+  it early, delete it from a browser session.
 
 ## Browser sessions
 
