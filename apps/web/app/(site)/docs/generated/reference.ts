@@ -15,7 +15,7 @@ export type TagGroup = { name: string; tags: TagSection[] };
 
 export const API_TITLE = "fluidbox Control Plane API";
 export const API_VERSION = "0.3.0";
-export const OPERATION_COUNT = 123;
+export const OPERATION_COUNT = 127;
 export const GROUPS: TagGroup[] = [
   {
     "name": "Public API",
@@ -881,6 +881,46 @@ export const GROUPS: TagGroup[] = [
               "sessionCookie"
             ],
             "public": false
+          },
+          {
+            "id": "getSignInMethods",
+            "method": "GET",
+            "path": "/v1/auth/methods",
+            "summary": "How a CLI can sign in",
+            "description": "Unauthenticated. `browser_login` is true when `fluidbox login` can use a browser here.",
+            "security": [],
+            "public": true
+          },
+          {
+            "id": "cliApprovalPage",
+            "method": "GET",
+            "path": "/v1/auth/cli",
+            "summary": "Approve a CLI sign-in",
+            "description": "The page `fluidbox login` opens. It names the signed-in person and the\ncomputer asking. Navigate a browser here; do not call it\nprogrammatically.\n",
+            "security": [
+              "sessionCookie"
+            ],
+            "public": false
+          },
+          {
+            "id": "approveCliLogin",
+            "method": "POST",
+            "path": "/v1/auth/cli/approve",
+            "summary": "Approve a CLI sign-in (the page's button)",
+            "description": "**Requires a browser session.** Answers a redirect to\n`http://127.0.0.1:{port}/callback` carrying a sealed code that is valid\nfor two minutes.\n",
+            "security": [
+              "sessionCookie"
+            ],
+            "public": false
+          },
+          {
+            "id": "redeemCliLogin",
+            "method": "POST",
+            "path": "/v1/auth/cli/token",
+            "summary": "Exchange an approved code for a token",
+            "description": "Unauthenticated by design: the sealed code and its PKCE verifier are the\nauthentication. A code works once, and only while the browser session\nthat approved it is still signed in. The token is a personal access\ntoken that lasts 30 days.\n",
+            "security": [],
+            "public": true
           },
           {
             "id": "listPats",

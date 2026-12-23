@@ -338,6 +338,55 @@ fn label(l: &str) -> String {
 
 const CONT: &str = "            ";
 
+/// The whole outcome on one line, for the interactive session. Same sources as
+/// [`render_summary`], which `/show` still prints.
+pub fn render_outcome(view: &RunView) -> String {
+    let status = sv(view.session, "/status");
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(secs) = elapsed_secs(view.session) {
+        parts.push(fmt_duration(secs));
+    }
+    let calls = gate_tally(view.events).total();
+    if calls > 0 {
+        parts.push(plural(calls, "tool call", "tool calls"));
+    }
+    if let Some(cost) = view.usage.get("cost_usd").and_then(|c| c.as_f64()) {
+        parts.push(fmt_cost(cost));
+    }
+    let mut next = "";
+    match &view.diff {
+        DiffState::Patch(patch) => {
+            let stat = diffstat(patch);
+            if !stat.files.is_empty() {
+                parts.push(format!(
+                    "{} changed (+{} −{})",
+                    plural(stat.files.len(), "file", "files"),
+                    stat.added(),
+                    stat.removed()
+                ));
+                next = "   /diff  /apply";
+            }
+        }
+        DiffState::Missing(_) => parts.push("the diff was not collected".into()),
+        DiffState::Absent => {}
+    }
+    let detail = style::dim(&format!("{}{next}", parts.join(" · ")));
+    if status == "completed" {
+        return format!("  {} {detail}", style::green("✔"));
+    }
+    let reason = sv(view.session, "/status_reason");
+    let why = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(" — {}", clip(reason, 300))
+    };
+    format!(
+        "  {} {}{why} {detail}",
+        style::red("✖"),
+        style::bold(status)
+    )
+}
+
 pub fn render_summary(view: &RunView, cli: &str) -> Vec<String> {
     let session = view.session;
     let id = sv(session, "/id");

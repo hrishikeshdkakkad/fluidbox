@@ -3201,6 +3201,150 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/auth/methods:
+    get:
+      operationId: getSignInMethods
+      summary: How a CLI can sign in
+      description: Unauthenticated. `browser_login` is true when `fluidbox login` can use a browser here.
+      tags: [Identity]
+      security: []
+      responses:
+        '200':
+          description: The sign-in methods this deployment offers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [browser_login]
+                properties:
+                  browser_login:
+                    type: boolean
+
+  /v1/auth/cli:
+    get:
+      operationId: cliApprovalPage
+      summary: Approve a CLI sign-in
+      description: |
+        The page `fluidbox login` opens. It names the signed-in person and the
+        computer asking. Navigate a browser here; do not call it
+        programmatically.
+      tags: [Identity]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: port
+          in: query
+          required: true
+          description: The loopback port the CLI is listening on.
+          schema: {type: integer, minimum: 1024, maximum: 65535}
+        - name: state
+          in: query
+          required: true
+          description: 32 random bytes, base64url. Returned to the CLI unchanged.
+          schema: {type: string, minLength: 43, maxLength: 43}
+        - name: challenge
+          in: query
+          required: true
+          description: PKCE S256 challenge.
+          schema: {type: string, minLength: 43, maxLength: 43}
+        - name: name
+          in: query
+          required: true
+          description: The computer's name.
+          schema: {type: string, maxLength: 64, pattern: '^[A-Za-z0-9._-]+$'}
+        - name: org
+          in: query
+          description: Organization slug, to skip the organization form when signed out.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The approval page.
+          content:
+            text/html:
+              schema: {type: string}
+        '302':
+          description: Not signed in; redirects to the organization login and back.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/auth/cli/approve:
+    post:
+      operationId: approveCliLogin
+      summary: Approve a CLI sign-in (the page's button)
+      description: |
+        **Requires a browser session.** Answers a redirect to
+        `http://127.0.0.1:{port}/callback` carrying a sealed code that is valid
+        for two minutes.
+      tags: [Identity]
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [port, state, challenge, name]
+              properties:
+                port: {type: integer}
+                state: {type: string}
+                challenge: {type: string}
+                name: {type: string}
+                org: {type: string}
+      responses:
+        '200':
+          description: Where to send the browser.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirect]
+                properties:
+                  redirect: {type: string, format: uri}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/auth/cli/token:
+    post:
+      operationId: redeemCliLogin
+      summary: Exchange an approved code for a token
+      description: |
+        Unauthenticated by design: the sealed code and its PKCE verifier are the
+        authentication. A code works once, and only while the browser session
+        that approved it is still signed in. The token is a personal access
+        token that lasts 30 days.
+      tags: [Identity]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, verifier]
+              properties:
+                code: {type: string}
+                verifier: {type: string}
+      responses:
+        '200':
+          description: The token, shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expires_at]
+                properties:
+                  token: {type: string}
+                  expires_at: {type: string, format: date-time}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   /v1/auth/tokens:
     get:
       operationId: listPats

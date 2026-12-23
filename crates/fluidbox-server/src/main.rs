@@ -6,6 +6,7 @@ mod broker;
 mod callback;
 mod capabilities;
 mod catalog;
+mod cli_login;
 mod config;
 mod connections;
 mod connectors;
@@ -619,6 +620,13 @@ async fn run() -> anyhow::Result<()> {
         .route("/auth/switch/{id}", post(login::switch_confirm))
         .route("/auth/logout", post(login::logout))
         .route("/auth/me", get(login::me))
+        // `fluidbox login` (`cli_login`). The approval POST is a CSRF-checked
+        // browser-session write; the token leg is unauthenticated by design —
+        // the sealed one-time code plus its PKCE verifier ARE the auth.
+        .route("/auth/methods", get(cli_login::methods))
+        .route("/auth/cli", get(cli_login::approve_page))
+        .route("/auth/cli/approve", post(cli_login::approve))
+        .route("/auth/cli/token", post(cli_login::redeem))
         // Operator break-glass + IdP lifecycle (Phase B, Task 6). Every route is
         // Admin-token gated — this is exactly the surface the operator retains
         // under FLUIDBOX_REQUIRE_SSO=1 (the `Admin` extractor stays valid there
