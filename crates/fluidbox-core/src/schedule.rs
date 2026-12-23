@@ -4,8 +4,8 @@
 //! `allow`, missed-run default `skip`; catch_up fires exactly ONE run —
 //! fire-all-missed is a thundering herd and is not representable here.
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, LocalResult, TimeDelta, TimeZone, Utc};
+use chrono_tz::{GapInfo, Tz};
 use std::str::FromStr;
 
 /// What happens when a firing (or API invoke) comes due while a previous
@@ -63,9 +63,11 @@ impl MissedRunPolicy {
 }
 
 /// A parsed cron expression bound to an explicit IANA timezone. The `cron`
-/// crate wants a seconds field, so a standard 5-field expression gets
+/// crate wants a seconds field, so a 5-field expression gets
 /// second 0 prepended; 6/7-field expressions pass through — the seconds
 /// field doubles as the e2e fire-fast seam (sub-minute cadence).
+/// Weekdays use SUN=1 through SAT=7, and both day fields must match.
+/// Preserve these rules for expressions already stored in the database.
 pub struct CronSchedule {
     schedule: cron::Schedule,
     tz: Tz,
@@ -85,21 +87,76 @@ impl CronSchedule {
             n => {
                 return Err(format!(
                     "cron expression has {n} fields; want 5 (min hour dom mon dow) or 6-7 (with seconds)"
-                ))
+                ));
             }
         };
-        let schedule = cron::Schedule::from_str(&normalized)
-            .map_err(|e| format!("invalid cron expression: {e}"))?;
+        let schedule = cron::Schedule::from_str(&normalized).map_err(|e| {
+            format!(
+                "invalid cron expression: {e}. Use named weekdays (SUN–SAT) when importing cron. FluidBox numbers weekdays 1 (SUN) through 7 (SAT)."
+            )
+        })?;
         Ok(Self { schedule, tz })
     }
 
-    /// Next fire time strictly after `after`, computed in the schedule's
-    /// timezone (DST-correct), returned in UTC. None = no future firing.
+    /// Next matching UTC instant strictly after `after`. Repeated local
+    /// times match twice, and nonexistent local times are skipped.
     pub fn next_fire_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.schedule
-            .after(&after.with_timezone(&self.tz))
-            .next()
-            .map(|t| t.with_timezone(&Utc))
+        let wall_time = after.with_timezone(&self.tz).naive_local();
+        let next = self.next_from_wall_time(wall_time.and_utc(), after);
+        let LocalResult::Ambiguous(first, second) = self.tz.from_local_datetime(&wall_time) else {
+            return next;
+        };
+        if first.to_utc() != after {
+            return next;
+        }
+
+        // During the first pass through a repeated hour, the next match
+        // may be at an earlier wall time during the second pass. Find the
+        // offset change between the two occurrences of this wall time.
+        let (mut start, mut end) = (first.timestamp(), second.timestamp());
+        while end - start > 1 {
+            let midpoint = start + (end - start) / 2;
+            let time = DateTime::from_timestamp(midpoint, 0)?;
+            if time.with_timezone(&self.tz).offset() == first.offset() {
+                start = midpoint;
+            } else {
+                end = midpoint;
+            }
+        }
+        let transition = DateTime::from_timestamp(end, 0)?;
+        let just_before_repeat =
+            transition.with_timezone(&self.tz).naive_local().and_utc() - TimeDelta::seconds(1);
+        let repeated =
+            self.next_from_wall_time(just_before_repeat, transition - TimeDelta::seconds(1));
+        next.into_iter().chain(repeated).min()
+    }
+
+    fn next_from_wall_time(
+        &self,
+        mut wall_cursor: DateTime<Utc>,
+        after: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        // Enumerate wall times on a fixed-offset calendar. Resolve each
+        // through the actual timezone to avoid the cron iterator's local
+        // ordering during an offset change.
+        loop {
+            let wall_time = self.schedule.after(&wall_cursor).next()?.naive_utc();
+            let next = match self.tz.from_local_datetime(&wall_time) {
+                LocalResult::Single(time) => Some(time.to_utc()).filter(|&time| time > after),
+                LocalResult::Ambiguous(first, second) => [first.to_utc(), second.to_utc()]
+                    .into_iter()
+                    .find(|&time| time > after),
+                LocalResult::None => {
+                    let gap_end = GapInfo::new(&wall_time, &self.tz)?.end?;
+                    wall_cursor = gap_end.naive_local().and_utc() - TimeDelta::seconds(1);
+                    continue;
+                }
+            };
+            if next.is_some() {
+                return next;
+            }
+            wall_cursor = wall_time.and_utc();
+        }
     }
 }
 
@@ -157,6 +214,34 @@ mod tests {
     }
 
     #[test]
+    fn imported_cron_keeps_the_fluidbox_day_rules() {
+        let after = utc("2028-12-20T00:00:00Z");
+        for (day, expected) in [
+            ("1", "2028-12-24T09:00:00Z"),
+            ("SUN", "2028-12-24T09:00:00Z"),
+            ("MON", "2028-12-25T09:00:00Z"),
+            ("7", "2028-12-23T09:00:00Z"),
+            ("SAT", "2028-12-23T09:00:00Z"),
+        ] {
+            let schedule = CronSchedule::parse(&format!("0 9 * * {day}"), "UTC").unwrap();
+            assert_eq!(
+                schedule.next_fire_after(after),
+                Some(utc(expected)),
+                "{day}"
+            );
+        }
+        let Err(error) = CronSchedule::parse("0 9 * * 0", "UTC") else {
+            panic!("weekday 0 should fail validation");
+        };
+        assert!(error.contains("Use named weekdays"));
+        let both = CronSchedule::parse("0 9 15 * MON", "UTC").unwrap();
+        assert_eq!(
+            both.next_fire_after(after),
+            Some(utc("2029-01-15T09:00:00Z"))
+        );
+    }
+
+    #[test]
     fn next_fire_is_dst_correct() {
         // America/New_York springs forward 2026-03-08 (EST -5 → EDT -4).
         // Daily 09:30 local must be 14:30Z before and 13:30Z after.
@@ -183,5 +268,52 @@ mod tests {
         // `after` exactly on a fire boundary → the NEXT slot, never the same.
         let n = s.next_fire_after(utc("2026-07-10T00:00:05Z")).unwrap();
         assert_eq!(n, utc("2026-07-10T00:00:10Z"));
+    }
+
+    #[test]
+    fn chicago_fall_back_matches_both_occurrences_in_utc_order() {
+        let schedule = CronSchedule::parse("15,45 1 * * *", "America/Chicago").unwrap();
+        let mut after = utc("2028-11-05T05:59:59Z");
+        for expected in [
+            "2028-11-05T06:15:00Z",
+            "2028-11-05T06:45:00Z",
+            "2028-11-05T07:15:00Z",
+            "2028-11-05T07:45:00Z",
+            "2028-11-06T07:15:00Z",
+        ] {
+            let next = schedule.next_fire_after(after).unwrap();
+            assert!(next > after);
+            assert_eq!(next, utc(expected));
+            after = next;
+        }
+        assert_eq!(
+            schedule.next_fire_after(utc("2028-11-05T07:00:00Z")),
+            Some(utc("2028-11-05T07:15:00Z"))
+        );
+    }
+
+    #[test]
+    fn chicago_spring_forward_skips_the_missing_hour() {
+        let schedule = CronSchedule::parse("30 2 * * *", "America/Chicago").unwrap();
+        let after = utc("2028-03-11T08:30:00Z");
+        assert_eq!(
+            schedule.next_fire_after(after),
+            Some(utc("2028-03-13T07:30:00Z"))
+        );
+
+        let every_second = CronSchedule::parse("* * * * * *", "America/Chicago").unwrap();
+        assert_eq!(
+            every_second.next_fire_after(utc("2028-03-12T07:59:59.999Z")),
+            Some(utc("2028-03-12T08:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn fall_back_does_not_assume_the_clock_repeats_a_full_hour() {
+        let schedule = CronSchedule::parse("30 1 * * *", "Australia/Lord_Howe").unwrap();
+        assert_eq!(
+            schedule.next_fire_after(utc("2028-04-01T14:45:00Z")),
+            Some(utc("2028-04-01T15:00:00Z"))
+        );
     }
 }

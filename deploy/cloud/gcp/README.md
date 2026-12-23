@@ -1,5 +1,10 @@
 # Fluidbox on GCP — deployment kit
 
+> **Nothing described here is running.** The GCP project was deleted on
+> 2026-11-21 and the `deploy` workflow is disabled. This document is kept as a
+> reference for the next deployment. Project names, addresses and resource IDs
+> are those of the deleted one.
+
 Terraform + Helm values that run the fluidbox control plane on **GKE** in
 project **`fluidbox-506603`**, with the Next.js dashboard on **Vercel** and DNS
 in **Route 53**.

@@ -35,7 +35,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "getting-started",
   "title": "Getting started",
   "heading": "The local stack",
-  "text": "The stack stays up between runs: ./fluidbox status # what is running ./fluidbox logs # the control plane's log ./fluidbox down # stop it — .env and the database are kept ./fluidbox up # start it again (rebuilds what changed, reuses what did not) It is the ordinary development stack: the same .env, the same Postgres container, the same port just dev uses. Add the dashboard with just web (needs pnpm) and open <http://localhost:3000/app>. One difference from just setup: a .env the quickstart creates points the control plane straight at Anthropic (LLM_UPSTREAM_URL=https://api.anthropic.com), which avoids pulling the 3 GB LiteLLM gateway image for a first run. The gateway is still what you want for the Codex harness or per-tenant keys — switch LLM_UPSTREAM_URL back to http://127.0.0.1:4000 and ./fluidbox up starts it."
+  "text": "The stack stays up between runs: ./fluidbox status # what is running ./fluidbox logs # the control plane's log ./fluidbox down # stop it — .env and the database are kept ./fluidbox up # start it again (rebuilds what changed, reuses what did not) It is the ordinary development stack: the same .env, the same Postgres container, the same port just dev uses. Add the dashboard with just web (needs pnpm) and open <http://localhost:3000/app>. One difference from just setup: a .env the quickstart creates points the control plane straight at Anthropic (LLM_UPSTREAM_URL=https://api.anthropic.com), which avoids pulling the 3 GB LiteLLM gateway image for a first run. That key enables Claude models in the Claude Agent SDK, fx and Pi. Add OPENAI_API_KEY on the server for Codex and for OpenAI models in fx and Pi. For per-tenant keys, switch LLM_UPSTREAM_URL back to http://127.0.0.1:4000 and ./fluidbox up starts it."
  },
  {
   "slug": "getting-started",
@@ -92,6 +92,42 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "text": "- Concepts — the object model in ten minutes - Authentication — which of the four credentials you actually want - The permission gate — what the agent is allowed to do, and in what order that is decided - Triggers — invoke runs from an API call, a clock, or a pull request"
  },
  {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "",
+  "text": "Install it, type fluidbox, and say what you want done. The agent runs on the server; your terminal shows it working and asks you when it needs approval."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Install",
+  "text": "macOS and Linux, without sudo: curl -fsSL https://raw.githubusercontent.com/hrishikeshdkakkad/fluidbox/main/install.sh sh It installs to ~/.local/bin. Downloads are attached to each release, starting with the first one after 0.8.0. From a checkout, ./fluidbox is the same CLI and signs you in to the local server by itself."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Sign in",
+  "text": "fluidbox login --url https://fluidbox.example.com Your browser opens, shows who you are signed in as and which computer is asking, and you approve. Later commands use that server until you sign in to another. fluidbox whoami shows where you are, and fluidbox logout signs out on this computer. A server without user accounts has no browser sign-in. Give it the admin token instead: fluidbox login --url http://127.0.0.1:8787 --with-token < token-file Sign-ins are kept in ~/.fluidbox/credentials.json, readable only by you. Each token is used only for the server that issued it."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "A session",
+  "text": "$ fluidbox fluidbox fluidbox.example.com claude-fixer each message starts a fresh run · /help for commands · Ctrl-D to leave › check the disk health of this computer Each message starts a fresh run. The agent does not remember the previous message, so say everything it needs in one. Command What it does --- --- /agent [name] choose who does the work /device [name\\ off] choose which enrolled computer to work on /repo [owner/name\\ url\\ folder\\ off] choose which code to work on /auto [on\\ off] run without asking for approvals /runs, /show, /watch, /stop look at runs, follow one, stop one /diff, /apply [folder] see what the last run changed, and take it /login, /logout, /help, /exit Tab completes commands, agents and computers. Press Ctrl-C during a run to stop it or to leave it running; a run you leave keeps going on the server. /repo . depends on where the server is. A server on your own computer copies the folder. A server elsewhere cannot read it, so the CLI uses the folder's GitHub remote instead and tells you that unpushed changes are not included."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "One task",
+  "text": "fluidbox \"Summarize what changed in the last release\" --repo acme/api The exit status is 0 if the run completed, 2 if it ended any other way, and 1 if the CLI could not do what was asked. For scripts, fluidbox run has more options and a stable first line; see Runs. A single word is never treated as a task, so a mistyped command does not start a run."
+ },
+ {
+  "slug": "cli",
+  "title": "The CLI",
+  "heading": "Settings",
+  "text": "Variable Effect --- --- FLUIDBOX_API_URL the server, instead of the one you signed in to FLUIDBOX_ADMIN_TOKEN a token, instead of your sign-in. With no server named it means a local one FLUIDBOX_NO_BROWSER print the sign-in address without opening it FLUIDBOX_CREDENTIALS where sign-ins are kept NO_COLOR plain text"
+ },
+ {
   "slug": "concepts",
   "title": "Concepts",
   "heading": "",
@@ -101,7 +137,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "concepts",
   "title": "Concepts",
   "heading": "Agent → revision",
-  "text": "An agent is a stable identity: a name and a history. Everything that defines behavior — harness, model, system prompt, policy reference, budget ceilings, capability pins, connection requirements, default workspace — lives on a revision, and revisions are append-only. \"Editing\" an agent means appending a revision; nothing is ever mutated, so a run's record always points at exactly the configuration that governed it. Two prompts, deliberately distinct: - the system prompt is on the revision — who the agent is; - the task arrives per run — what to do this time. Conflating them is the most common modelling mistake. See Agents & revisions."
+  "text": "An agent is a stable identity: a name and a history. Everything that defines behavior — harness, model, reasoning effort, system prompt, policy reference, budget ceilings, capability pins, connection requirements, default workspace — lives on a revision, and revisions are append-only. \"Editing\" an agent means appending a revision; nothing is ever mutated, so a run's record always points at exactly the configuration that governed it. Two prompts, deliberately distinct: - the system prompt is on the revision — who the agent is; - the task arrives per run — what to do this time. Conflating them is the most common modelling mistake. See Agents & revisions."
  },
  {
   "slug": "concepts",
@@ -125,13 +161,13 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "concepts",
   "title": "Concepts",
   "heading": "Approvals",
-  "text": "When the verdict is approve, the run pauses (awaiting_approval) until a human decides — once, for the session, or deny. Decisions are idempotent by (session_id, tool_call_id); an unanswered approval expires to deny (human absence narrows permissions, never widens them). Autonomous mode does not bypass any of this: the approve verdict is rewritten to the policy's fallback inside the engine, and both verdicts are recorded. See Approvals."
+  "text": "When the verdict is approve, the run pauses (awaiting_approval) until a human decides — once, for the session, or deny. Decisions are idempotent by (session_id, tool_call_id); an unanswered approval expires to deny (human absence narrows permissions, never widens them), and cancelling the run closes it. Autonomous mode does not bypass any of this: the approve verdict is rewritten to the policy's fallback inside the engine, and both verdicts are recorded. See Approvals."
  },
  {
   "slug": "concepts",
   "title": "Concepts",
   "heading": "Budgets",
-  "text": "Cost (USD), tokens, wall-clock, and tool calls, frozen per run. Model usage is measured, not estimated — the LLM facade meters the streamed response as it passes through and enforces the stop server-side. A run that hits a budget ends budget_exceeded, and the spend that ended it is in the ledger."
+  "text": "Cost (USD), tokens, wall-clock, and tool calls, frozen per run. Token usage is measured — the LLM facade meters the streamed response as it passes through and enforces the stop server-side. Dollar cost applies published list prices to those tokens, so it can differ from your invoice. A run that hits a budget ends budget_exceeded, and the spend that ended it is in the ledger."
  },
  {
   "slug": "concepts",
@@ -149,7 +185,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "concepts",
   "title": "Concepts",
   "heading": "Workspaces",
-  "text": "A run's working tree. local_copy copies a path; git_repository fetches through a connection's credential — control-plane-side, before the agent exists. The sandbox only ever sees a bind-mounted copy at /workspace; the original repository is never touched, and the workload needs no network egress."
+  "text": "A run's working tree. local_copy copies a path; git_repository fetches through a connection's credential — control-plane-side, before the agent exists. The sandbox only ever sees a bind-mounted copy at /workspace; the original repository is never touched, and the workload needs no network access to get it."
  },
  {
   "slug": "concepts",
@@ -161,7 +197,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "concepts",
   "title": "Concepts",
   "heading": "Where to go next",
-  "text": "- Getting started — a governed run in five minutes - Runs & the timeline — the lifecycle in detail - Security model — why the sandbox holds no secrets"
+  "text": "- Getting started — your first governed run - Runs & the timeline — the lifecycle in detail - Security model — why the sandbox holds no secrets"
  },
  {
   "slug": "agents",
@@ -173,13 +209,37 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "agents",
   "title": "Agents & revisions",
   "heading": "What lives on a revision",
-  "text": "Field Meaning --- --- harness Which agent runtime executes the run — claude (Claude Agent SDK) or codex. Each is a separate runner image behind one contract. model The model requests are routed to (via the gateway; the sandbox never holds a provider key). system_prompt Who the agent is. The per-run task is deliberately not here. policy The governance rules by name. Each run freezes a full snapshot of the policy's latest version. budgets Ceilings for cost, tokens, wall-clock, tool calls. May only tighten the policy's ceilings; a run may tighten further. capability_bundles Sandbox tool bundles, pinned exactly (name@version). Naming a bundle without a version pins the newest as of that moment — nothing floats afterwards. connection_requirements Brokered tools the agent needs: per slot, a connector, the required tool names, and whether the binding resolves to the invoking user's or the organization's connection. Requirements name what, never whose credential. default_workspace Where runs check out from when the run doesn't say otherwise."
+  "text": "Field Meaning --- --- harness One of claude-agent-sdk, codex, fx, pi or perplexity-search-sdk. Each has its own runner image. model The model the server calls. Provider keys stay outside the sandbox. reasoning_effort Optional level from the selected model’s effort_levels. Omit it to use the runtime default. system_prompt Who the agent is. The per-run task is deliberately not here. policy The governance rules by name. Each run freezes a full snapshot of the policy's latest version. budgets Ceilings for cost, tokens, wall-clock, tool calls. May only tighten the policy's ceilings; a run may tighten further. capability_bundles Sandbox tool bundles, pinned exactly (name@version). Naming a bundle without a version pins the newest as of that moment — nothing floats afterwards. connection_requirements Brokered tools the agent needs: per slot, a connector, the required tool names, and whether the binding resolves to the invoking user's or the organization's connection. Requirements name what, never whose credential. default_workspace Where runs check out from when the run doesn't say otherwise."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Choosing a runtime",
+  "text": "GET /v1/harnesses lists each runtime, available models and the deployment default for each. The dashboard uses this same catalog. Each model lists effort_levels and default_effort. An empty list hides the setting. A null default delegates to the provider or SDK. On an existing agent, omit reasoning_effort to keep its value for the same runtime and model. An empty string restores the default. Changing the runtime or model resets the level unless you specify one. The server validates every choice again before launch. Previously launched runs retain their original settings. In shared mode the server queries /v1/models and caches the result for five minutes. It filters the returned IDs to compatible models with usage estimates. Anthropic supplies effort flags. OpenAI levels depend on the model and runner. Direct mode requires the matching provider key. To use both, set ANTHROPIC_API_KEY and OPENAI_API_KEY on the server and use either direct provider origin for LLM_UPSTREAM_URL. Tenant mode uses the configured LiteLLM allowlist without issuing credentials during discovery. If a lookup fails, the server keeps the last list it received. With no earlier list it uses the configured catalog "
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "fx",
+  "text": "Build with just fx-build. Configure a direct provider or LiteLLM as described above. Register {\"name\":\"fx-fixer\",\"harness\":\"fx\"} at POST /v1/agents. The default model is gpt-5.4-mini. Set FLUIDBOX_DEFAULT_FX_MODEL or FLUIDBOX_FX_SANDBOX_IMAGE on the server to override the defaults. libfx runs the coding loop. It can read and write workspace files, run shell commands and call attached MCP tools. Each operation passes through the policy gate. Chat Completions requests use the session facade for model checks, reservations and metering."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Pi",
+  "text": "Build with just pi-build and configure either provider as for fx. Create an agent at POST /v1/agents with {\"name\":\"pi-fixer\",\"harness\":\"pi\"}. Pi defaults to gpt-5.4-mini. Set FLUIDBOX_DEFAULT_PI_MODEL or FLUIDBOX_PI_SANDBOX_IMAGE on the server to change the defaults. The Pi coding agent SDK runs a fresh in-memory session for each task. FluidBox supplies the system instructions, gated Read, Write and Bash tools, and attached MCP tools. Project Pi settings, extensions and prompt templates are disabled. Model calls go through the FluidBox facade, which enforces the selected model and records usage."
+ },
+ {
+  "slug": "agents",
+  "title": "Agents & revisions",
+  "heading": "Perplexity Search SDK",
+  "text": "Build with just perplexity-build. Set PERPLEXITY_API_KEY on the server and restart it. For Helm, set secretKeys.perplexityApiKey to the key name in existingSecret. The runner image override is FLUIDBOX_PERPLEXITY_SANDBOX_IMAGE. If the tenant model allowlist is in use, include perplexity-search to enable this runtime. Register {\"name\":\"source-finder\",\"harness\":\"perplexity-search-sdk\"} and start a run with {\"agent\":\"source-finder\",\"task\":\"latest stable Rust release\"} at POST /v1/sessions. The entire task is sent to Perplexity. Keep secrets and private instructions out of the query. The Python Search SDK returns up to five ranked titles, URLs and snippets in the report. The model field identifies the search operation. There is no generated answer or token usage. Use a scratch workspace with offline networking, no connected tools and no system prompt. New search agents default to the web-search policy, which allows one WebSearch and denies other tools. Existing revisions retain their policy on a switch. The general default policy denies web search. For an existing organization missing the seed, import policies/web-search.yaml or choose an equivalent policy. FluidBox estimates $0.005 pe"
  },
  {
   "slug": "agents",
   "title": "Agents & revisions",
   "heading": "Create an agent",
-  "text": "curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"fixer\", \"harness\": \"claude\", \"model\": \"claude-haiku-4-5\", \"system_prompt\": \"You fix failing tests. Change as little as possible.\", \"policy\": \"default\", \"budgets\": { \"max_cost_usd\": 2.5, \"max_wall_clock_secs\": 1800 } }' This creates the agent and its first revision. The response's agent.id and the name are interchangeable in URLs."
+  "text": "curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"fixer\", \"harness\": \"claude-agent-sdk\", \"model\": \"claude-haiku-4-5\", \"system_prompt\": \"You fix failing tests. Change as little as possible.\", \"policy\": \"default\", \"budgets\": { \"max_cost_usd\": 2.5, \"max_wall_clock_secs\": 1800 } }' This creates the agent and its first revision. The response's agent.id and the name are interchangeable in URLs."
  },
  {
   "slug": "agents",
@@ -221,31 +281,31 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runs",
   "title": "Runs & the timeline",
   "heading": "Start a run",
-  "text": "RUN=$(curl -sX POST \"$FLUIDBOX_URL/v1/sessions\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"agent\": \"fixer\", \"task\": \"Fix the failing test in crates/fluidbox-core.\", \"workspace\": { \"kind\": \"local_copy\", \"path\": \"'\"$PWD\"'\" } }' jq -r .session.id) - agent — name or id; the run uses the agent's latest revision. - task — what to do this time (the system prompt lives on the revision). - workspace — optional; falls back to the revision's default: - {\"kind\":\"scratch\"} — an empty directory; - {\"kind\":\"local_copy\",\"path\":\"/abs/path\"} — copies the path. The original is never touched; - {\"kind\":\"git_repository\",\"connection_id\":\"…\",\"repository\":\"acme/widgets\",\"ref\":\"main\"} — fetched control-plane-side through the connection's credential, before the agent exists. The sandbox sees a bind-mounted copy at /workspace and needs no network egress. - autonomous: true — no human in the loop: approve verdicts are rewritten to the policy's fallback inside the engine (both verdicts recorded). A policy may forbid autonomy outright."
+  "text": "RUN=$(curl -sX POST \"$FLUIDBOX_URL/v1/sessions\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"agent\": \"fixer\", \"task\": \"Fix the failing test in crates/fluidbox-core.\", \"workspace\": { \"kind\": \"local_copy\", \"path\": \"'\"$PWD\"'\" } }' jq -r .session.id) - agent — name or id; the run uses the agent's latest revision. - task — what to do this time (the system prompt lives on the revision). - workspace — optional; falls back to the revision's default: - {\"kind\":\"scratch\"} — an empty directory; - {\"kind\":\"local_copy\",\"path\":\"/abs/path\"} — copies the path. The original is never touched; - {\"kind\":\"git_repository\",\"connection_id\":\"…\",\"repository\":\"acme/widgets\",\"ref\":\"main\"} — fetched control-plane-side through the connection's credential, before the agent exists. The sandbox sees a bind-mounted copy at /workspace and needs no network egress. - autonomous: true — no human in the loop: approve verdicts are rewritten to the policy's fallback inside the engine (both verdicts recorded). A policy may forbid autonomy outright. - expected_rev — optional; the revision you reviewed. If the agent has moved on since, the call returns 409 instead of runn"
  },
  {
   "slug": "runs",
   "title": "Runs & the timeline",
   "heading": "What freezes at creation",
-  "text": "The RunSpec: the revision's model and system prompt, the task, a full policy snapshot, the resolved workspace, the effective budgets (policy ∩ revision ∩ run — tightening only), the exact tool surface (sandbox tool schemas and brokered bindings with their tool snapshots), and the invocation context (who or what started this run). Everything the run is judged by is in that snapshot; nothing that happens later can rewrite it."
+  "text": "The RunSpec: the revision's model, reasoning effort and system prompt, the task, a full policy snapshot, the resolved workspace, the effective budgets (policy ∩ revision ∩ run — tightening only), the exact tool surface (sandbox tool schemas and brokered bindings with their tool snapshots), and the invocation context (who or what started this run). Everything the run is judged by is in that snapshot; nothing that happens later can rewrite it."
  },
  {
   "slug": "runs",
   "title": "Runs & the timeline",
   "heading": "The lifecycle",
-  "text": "initializing (workspace prepared control-plane-side) → running → awaiting_approval (paused on a human decision, possibly repeatedly) → one of four terminal states: completed, failed, cancelled, budget_exceeded. The server is the single status writer — the runner only reports; a crashed sandbox is noticed by the heartbeat watchdog, a stuck run by the wall-clock sweeper. curl -sX POST \"$FLUIDBOX_URL/v1/sessions/$RUN/cancel\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\""
+  "text": "created → provisioning → initializing (workspace prepared control-plane-side) → running → awaiting_approval (paused on a human decision, possibly repeatedly) → finalizing (diff and cost collected) → one of four terminal states: completed, failed, cancelled, budget_exceeded. The server is the single status writer — the runner only reports; a crashed sandbox is noticed by the heartbeat watchdog, a stuck run by the wall-clock sweeper. Two states can come before provisioning, and neither has a sandbox or spends anything: awaiting_authorization (a person must accept the run's network access) and queued (the deployment caps concurrent runs and none is free). A run that waits in the queue past the deployment's limit fails with that reason. curl -sX POST \"$FLUIDBOX_URL/v1/sessions/$RUN/cancel\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" A cancelled run passes through cancelling while its sandbox stops. Any approval it was waiting on is closed as cancelled at the same moment. To list past runs, GET /v1/sessions?compact=true returns summary rows and accepts q to search by run, task, agent or trigger."
  },
  {
   "slug": "runs",
   "title": "Runs & the timeline",
   "heading": "Follow the timeline",
-  "text": "Streaming: curl -N \"$FLUIDBOX_URL/v1/sessions/$RUN/events/stream\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Every event carries a gapless per-session seq. The stream is resumable — reconnect with Last-Event-ID: <last seq> and delivery continues exactly where it stopped. Under the hood a database notification is only a wakeup; the sequence catch-up query is the delivery source of truth, so polling and streaming are exact about each other: curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/events?after=42\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" The vocabulary you will see, in the order a governed tool call produces it: Event Meaning --- --- tool.requested The agent asked to use a tool (arguments digested, never stored raw). tool.decision The gate's verdict — allow, deny, or \"ask a human\" — with its source (budget, capability, schema, trust tier, policy, approval). approval.requested / approval.decided The pause and the human (or expiry) decision. tool.brokered A control-plane-executed tool call completed: latency and a result digest, never payloads. usage events Metered model usage as the facade tees the stream. Prompts and file contents never appear — the ledger only accep"
+  "text": "Streaming: curl -N \"$FLUIDBOX_URL/v1/sessions/$RUN/events/stream\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Every event carries a gapless per-session seq. The stream is resumable — reconnect with Last-Event-ID: <last seq> and delivery continues exactly where it stopped. Under the hood a database notification is only a wakeup; the sequence catch-up query is the delivery source of truth, so polling and streaming are exact about each other: curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/events?after=42\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" The vocabulary you will see, in the order a governed tool call produces it: Event Meaning --- --- tool.requested The agent asked to use a tool (arguments digested, never stored raw). tool.decision The gate's verdict — allow, deny, or \"ask a human\" — with its source (budget, capability, schema, trust tier, policy, approval). approval.requested / approval.decided The pause and the human (or expiry) decision. tool.brokered A control-plane-executed tool call completed: latency and a result digest, never payloads. model.response Metered usage for one model request. artifact.collected / run.result The diff was saved; the run's outcome. Pro"
  },
  {
   "slug": "runs",
   "title": "Runs & the timeline",
   "heading": "Read the outcome",
-  "text": "curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" jq .session.status curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/cost\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/artifacts\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Artifacts include the workspace diff — what the agent actually changed, reviewable before anything leaves the machine. Cost is measured, not estimated: usage is teed off the streaming model response by the facade as it passes through, and the same numbers back the budget stop."
+  "text": "curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" jq .session.status curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/cost\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/artifacts\" -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Artifacts include the workspace diff — what the agent actually changed, reviewable before anything leaves the machine. Token usage is measured: the facade reads it off the streaming model response as it passes through. Dollar cost applies published list prices to those tokens, and the same numbers back the budget stop. A model fluidbox has no price for reports no cost and is limited by tokens, time and tool calls instead."
  },
  {
   "slug": "runs",
@@ -281,7 +341,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "triggers",
   "title": "Triggers & schedules",
   "heading": "3. Put it on a clock",
-  "text": "A schedule is not a new object — it's the same subscription with a schedule block: curl -s -X POST $API/v1/triggers -H \"$H\" -H \"content-type: application/json\" -d '{ \"agent\": \"claude-fixer\", \"name\": \"nightly-deps-audit\", \"task_template\": \"Audit dependencies and open a report.\", \"autonomous\": true, \"concurrency_policy\": \"skip_if_running\", \"schedule\": { \"cron\": \"0 3 * * *\", \"timezone\": \"America/Los_Angeles\", \"missed_run_policy\": \"skip\" } }' - cron is standard 5-field (a 6/7-field form with seconds exists for tests). - Firing is exactly-once — a deterministic claim row per fire time makes restarts and racing workers safe. - missed_run_policy: skip (default) records one skip row for a gap (server down, subscription disabled); catch_up fires exactly one make-up run — never one per missed tick. - concurrency_policy is enforced for ALL invocation paths, not just the scheduler. - POST /v1/triggers/{id}/disable / /enable pause and resume; a disabled schedule does not advance, and re-enabling goes through the missed-run policy."
+  "text": "A schedule is not a new object — it's the same subscription with a schedule block: curl -s -X POST $API/v1/triggers -H \"$H\" -H \"content-type: application/json\" -d '{ \"agent\": \"claude-fixer\", \"name\": \"nightly-deps-audit\", \"task_template\": \"Audit dependencies and open a report.\", \"autonomous\": true, \"concurrency_policy\": \"skip_if_running\", \"schedule\": { \"cron\": \"0 3 * * \", \"timezone\": \"America/Los_Angeles\", \"missed_run_policy\": \"skip\" } }' - cron takes five fields in order: minute, hour, day of month, month, weekday. You can add seconds before the minute field and, when using seconds, a year after the weekday field. - When importing from Unix cron, use weekday names such as SUN or MON-FRI. FluidBox uses 1 for Sunday and 7 for Saturday, and rejects 0 as a weekday. If both day of month and weekday are restricted, both must match. For example, 0 9 15  MON runs at 09:00 on Mondays that fall on the 15th. This dialect also applies to schedules already saved in FluidBox. - The scheduler skips local times that disappear when clocks move forward. When clocks move back, both occurrences of a matching local time are eligible. Each UTC fire time has its own deterministic claim, and the missed-ru"
  },
  {
   "slug": "triggers",
@@ -294,6 +354,60 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "title": "Triggers & schedules",
   "heading": "5. Event-driven runs (GitHub)",
   "text": "Webhook-driven runs ride the same subscription object: pass connection (a GitHub connection id) instead of schedule, plus optional repositories ([\"owner/name\"]), events (default opened+reopened; synchronize is an explicit opt-in — it fires per push), and publish ([\"pr_comment\"] default, \"check\" available). The create response then includes the ingress_path to configure as the webhook URL; the webhook signature against the connection's sealed secret is the authentication. Fork PRs are frozen to a read-only trust tier with no approval escape. Connect GitHub itself from the dashboard's Integrations page (the seamless GitHub App flow)."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "",
+  "text": "Recipes package common agentic workloads into opinionated, versioned templates you deploy in a few clicks. A deploy stamps ordinary fluidbox objects — a policy, agents (with revisions), trigger subscriptions (with schedules and tokens) — in one atomic transaction, then optionally fires a first run through the same run_service::create_run funnel every other run uses. There is no recipe-specific execution or permission path; design: docs/plans/2026-07-31-enterprise-recipes-design.md."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Using recipes",
+  "text": "- Browse Recipes in the dashboard (/app/recipes) or GET /v1/recipes. Cards show the trigger model, agent count, a per-run cost ceiling (sum of the agents' hard budget caps), and whether your connections already satisfy the recipe. - Detail (/app/recipes/{slug}, GET /v1/recipes/{slug}) answers everything before any commit: what gets created, integrations required, the permissions table (the exact policy the deploy stamps — enforced server-side at the gate on every tool call), budgets, success criteria, and version history. - Deploy — the wizard collects a deployment name + the recipe's parameters (connections are picked from existing ones; secrets are never parameters), then shows the server's dry-run plan (POST /v1/recipes/{slug}/deploy with \"dry_run\": true — no writes). The real deploy returns minted trigger tokens and webhook secrets once. - Manage (/app/recipes/instances/{id}): runs (live), the stamped objects with deep links, the invoke contract, and Run now / Pause / Resume / Duplicate / Upgrade / Delete. - Pause disables every stamped subscription atomically (invokes 409, schedules stop advancing; re-enable goes through the missed-run path). - Delete is soft: subscriptions ar"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "The v1 official catalog",
+  "text": "Recipe Trigger Shape Publishes --- --- --- --- PR review panel pull_request events 3 agents (correctness/security/tests), fan-out 1 stable PR comment + 3 checks CI failure triage API invoke (from CI) 1 agent, task override + workspace narrowing signed webhook / poll Repo compliance sweep schedule (cron) 1 agent, read-only by policy timeline report / webhook Ticket investigator API invoke 1 agent + brokered MCP slot (tools frozen at deploy) webhook / poll Codebase brief instant first run + API 1 agent, read-only timeline answer"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Authoring a recipe",
+  "text": "Custom recipes are tenant-scoped: POST /v1/recipes (admin/owner), append versions with POST /v1/recipes/{slug}/versions. Official slugs cannot be shadowed. Both blobs are strictly validated at write time; a definition referencing an undeclared parameter is refused."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "`definition` (the stamp plan)",
+  "text": "Strict JSON (fluidbox-core::recipe::RecipeDefinition; unknown fields refused): { \"schema\": 1, \"summary_md\": \"Detail-page body.\", \"success_criteria\": [\"What working means, verifiable\"], \"policy\": { \"content\": { /* canonical Policy document; name is overwritten per instance */ } }, \"agents\": [{ \"slot\": \"worker\", // [a-z0-9-], unique \"name\": \"{{instance.name}} worker\", \"harness\": \"claude-agent-sdk\", \"model\": \"$param:model\", \"system_prompt\": \"…\", \"budgets\": { \"max_cost_usd\": 1.0, \"max_wall_clock_secs\": 900, \"max_tool_calls\": 80 }, \"connection_requirements\": [{ \"slot\": \"tickets\", \"connector\": { \"url\": \"$param:mcp_connection.base_url\" }, \"required_tools\": \"$param:tools\", \"binding_mode\": \"organization\", \"organization_connection_id\": \"$param:mcp_connection.id\" }], \"workspace\": { \"kind\": \"git_repository\", \"connection_id\": \"$param:github_connection\", \"repository\": \"$param:repository\" } }], \"subscriptions\": [{ \"slot\": \"go\", \"agent_slot\": \"worker\", \"kind\": \"api\", // api schedule event \"name\": \"{{instance.name}}\", \"task_template\": \"…\", // {{fire_time}} / {{pr_number}} etc. survive to run time \"allow_task_override\": true, \"autonomous\": false, \"schedule\": { \"cron\": \"$param:cron\", \"timezone\": \"$pa"
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "`params_schema` (the frozen contract)",
+  "text": "JSON Schema 2020-12, \"type\":\"object\" + \"additionalProperties\": false, guarded by the same bounds as frozen tool schemas. Widgets ride x-fluidbox: widget schema type semantic validation at deploy --- --- --- connection (provider / mcp filter) string exists, active, matches the filter connection_tools (connection_param) string[] ⊆ the connection's live snapshot repositories string[] each owner/name cron / timezone string parses via the scheduler's own parser model (harness) string belongs to the harness url string http(s) + egress admission (SSRF predicate) text textarea number boolean select string_list events — schema only There is deliberately no secret widget — reference a connection instead. Defaults prefill the form and apply server-side; x-fluidbox-ui.order orders the form."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Rules the engine enforces (fail-closed)",
+  "text": "- Params validate structurally, then semantically, then the definition renders, then every stamped object passes the same checks the manual creation APIs run — before anything is written. - The stamp is one transaction: any failure (including a duplicate deployment/agent/policy name → 409) leaves zero rows; retrying is always clean. - Budgets/policies are narrowing-only downstream, exactly like everything else; a recipe cannot widen an agent's authority at run time. - A first-run failure reports on the deploy response and the instance page; it never unwinds the deploy."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Versioning official recipes",
+  "text": "Official catalog rows are seeded by migration (migrations/0027_recipes.sql) and versioned by releases: append a recipe_versions row (author='seed') in a new migration. The fluidbox-db test recipes::tests::seeded_catalog_parses_and_is_renderable re-validates every seeded blob against the current Rust types — seed drift fails CI against a real migrated database. Bump the version for any behavior change; a MAJOR-feeling change to params_schema (new required parameter without a default, structural stamp changes) means existing instances will refuse in-place upgrade — that is intended."
+ },
+ {
+  "slug": "recipes",
+  "title": "Recipes",
+  "heading": "Operations & security notes",
+  "text": "- Tables (recipes, recipe_versions, recipe_instances, recipe_instance_objects) carry the full RLS triple; catalog rows are global-read/bypass-write like connector_catalog; recipe_versions is append-only at the database level. - Deploy/lifecycle require admin/owner (rbac::can_deploy_recipes — deliberately the union of resources.mutate + subscriptions.manage); browsing is open to any member. - Trigger tokens and callback secrets are minted inside the stamp transaction, returned once, sha256/AEAD at rest, and rotate on the automation page like any subscription credential. - Acceptance: scripts/recipes-e2e.sh (e2e phase 10 of 13) — hermetic throwaway DB, RLS-enforcing, fake GitHub + file:// clone seams; set FLUIDBOX_RECIPES_SANDBOX_IMAGE=fluidbox-replay-runner:dev to run the execution phases through a real sandbox at $0."
  },
  {
   "slug": "governance",
@@ -383,7 +497,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "policies",
   "title": "Policies",
   "heading": "Authoring (the Governance page)",
-  "text": "/governance lists every policy with its latest version and blast radius (agents using it). A policy's page is a draft editor: - Rules — ordered, first-match-wins; each rule has tool matchers (* suffix wildcards), an action, and optional paths / shell constraints. The per-tool matrix is the fast path: clicking a tool writes an exact-name head rule into the draft. - Defaults · Budgets · Approvals · Autonomy · Egress — flat forms. - Publish — validates server-side (strictly: an unknown field is refused, never silently dropped), requires a summary, and carries the version your draft loaded from — a publish over a moved head is a 409, so two editors can't silently overwrite each other. - History — every version with author, summary, and date; view any version, diff it, revert to it. New policies are created by cloning an existing one (or starting blank) — POST /v1/policies/clone {name, from?} — and removed with DELETE /v1/policies/{name}, which also removes their history. A delete is refused while any agent revision names the policy (including historical revisions, which are immutable); runs are never affected, because each froze its own snapshot."
+  "text": "/app/governance lists every policy with its latest version and blast radius (agents using it). A policy's page is a draft editor: - Rules — ordered, first-match-wins; each rule has tool matchers (* suffix wildcards), an action, and optional paths / shell constraints. The per-tool matrix is the fast path: clicking a tool writes an exact-name head rule into the draft. - Defaults · Budgets · Approvals · Autonomy · Egress — flat forms. - Publish — validates server-side (strictly: an unknown field is refused, never silently dropped), requires a summary, and carries the version your draft loaded from — a publish over a moved head is a 409, so two editors can't silently overwrite each other. - History — every version with author, summary, and date; view any version, diff it, revert to it. New policies are created by cloning an existing one (or starting blank) — POST /v1/policies/clone {name, from?} — and removed with DELETE /v1/policies/{name}, which also removes their history. A delete is refused while any agent revision names the policy (including historical revisions, which are immutable); runs are never affected, because each froze its own snapshot."
  },
  {
   "slug": "policies",
@@ -413,7 +527,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "approvals",
   "title": "Approvals",
   "heading": "Decide",
-  "text": "ID=$(curl -s \"$FLUIDBOX_URL/v1/approvals\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" jq -r '.approvals[0].id') curl -sX POST \"$FLUIDBOX_URL/v1/approvals/$ID/decision\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{\"decision\":\"approved_once\"}' Three decisions: Decision Effect --- --- approved_once This single call proceeds. The next matching call asks again. approved_session Calls in this approval's scope are allowed for the rest of the run. denied The tool call returns an error to the model — which usually tries a different approach rather than giving up. GET /v1/approvals lists everything pending; GET /v1/sessions/{id}/approvals scopes to one run. The dashboard's attention strip is the same data."
+  "text": "ID=$(curl -s \"$FLUIDBOX_URL/v1/approvals\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" jq -r '.approvals[0].id') curl -sX POST \"$FLUIDBOX_URL/v1/approvals/$ID/decision\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{\"decision\":\"approved_once\"}' Three decisions: Decision Effect --- --- approved_once This single call proceeds. The next matching call asks again. approved_session Calls in this approval's scope are allowed for the rest of the run. denied The tool call returns an error to the model — which usually tries a different approach rather than giving up. GET /v1/approvals lists everything pending; GET /v1/sessions/{id}/approvals scopes to one run. The dashboard's Approvals page (/app/approvals) shows the same list, soonest expiry first."
  },
  {
   "slug": "approvals",
@@ -431,7 +545,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "approvals",
   "title": "Approvals",
   "heading": "Expiry — absence narrows, never widens",
-  "text": "An unanswered approval expires after the policy's TTL (per-rule overridable) and the expiry action is deny. There is no configuration in which nobody-was-watching results in more permission than somebody-said-yes."
+  "text": "An unanswered approval expires after the policy's TTL (per-rule overridable) and the expiry action is deny. There is no configuration in which nobody-was-watching results in more permission than somebody-said-yes. A run that ends first — cancelled, failed or out of budget — closes its pending approvals as cancelled in the same transaction. A decision that arrives after that, or after expiry, returns 409 approval is not pending and changes nothing."
  },
  {
   "slug": "approvals",
@@ -485,7 +599,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "capabilities",
   "title": "Capabilities",
   "heading": "Declare what an agent needs: connection requirements",
-  "text": "An agent revision declares the brokered connections it needs — by slot, connector, required tools, and binding mode — never by connection id: curl -s -X POST $API/v1/agents -H \"$H\" -H \"content-type: application/json\" -d '{ \"name\": \"kb-reporter\", \"policy\": \"default\", \"connection_requirements\": [{ \"slot\": \"kb\", \"connector\": { \"url\": \"https://mcp.example.com/mcp\", \"slug\": \"knowledge-base\" }, \"required_tools\": [\"search_docs\", \"get_page\"], \"binding_mode\": \"invoking_user\" }] }' - binding_mode: \"invoking_user\" binds the invoking user's own active personal connection at run time; \"organization\" binds an org connection (the only mode available to schedules and webhooks — no interactive user exists there). - Satisfaction is all, fail-closed: every name in required_tools must exist in the selected connection's current snapshot, or binding fails at run creation — before model spend or sandbox provisioning. The run surface is exactly the required set; it is never silently narrowed to an intersection. - On POST /v1/agents/{id}/revisions: omit connection_requirements to inherit the previous revision's; [] clears them. Requirements live on the revision (append-only, like the system prompt); a run "
+  "text": "An agent revision declares the brokered connections it needs — by slot, connector, required tools, and binding mode — never by connection id: curl -s -X POST $API/v1/agents -H \"$H\" -H \"content-type: application/json\" -d '{ \"name\": \"kb-reporter\", \"policy\": \"default\", \"connection_requirements\": [{ \"slot\": \"kb\", \"connector\": { \"url\": \"https://mcp.example.com/mcp\", \"slug\": \"knowledge-base\" }, \"required_tools\": [\"search_docs\", \"get_page\"], \"binding_mode\": \"invoking_user\" }] }' - binding_mode: \"invoking_user\" binds the invoking user's own active personal connection at run time; \"organization\" binds an org connection (the only mode available to schedules and webhooks — no interactive user exists there). - With \"organization\", add organization_connection_id to require one specific connection when several match the same URL. - Satisfaction is all, fail-closed: every name in required_tools must exist in the selected connection's current snapshot, or binding fails at run creation — before model spend or sandbox provisioning. The run surface is exactly the required set; it is never silently narrowed to an intersection. - On POST /v1/agents/{id}/revisions: omit connection_requirements to inheri"
  },
  {
   "slug": "capabilities",
@@ -498,6 +612,12 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "title": "Capabilities",
   "heading": "Sandbox bundles (the surviving role of `capability_bundles`)",
   "text": "A sandbox server ships in the runner image; its tools are declared, with schemas, into a versioned append-only bundle: curl -s -X POST $API/v1/capabilities -H \"$H\" -H \"content-type: application/json\" -d '{ \"name\": \"workspace-tools\", \"servers\": [{ \"class\": \"sandbox\", \"name\": \"ws\", \"command\": \"node\", \"args\": [\"/opt/fluidbox-runner/servers/workspace-info.mjs\"], \"tools\": [{ \"name\": \"workspace_file_count\", \"description\": \"Count files in the workspace\", \"input_schema\": {\"type\":\"object\",\"properties\":{},\"additionalProperties\":false} }] }] }' Publishing a brokered server here is refused — brokered server '…' can no longer be published in a capability bundle — brokered tools are now connection requirements + snapshots — that path is the connection/requirement/binding flow above. Bundles attach to agent revisions and are pinned at attach time: … -d '{ \"name\": \"kb-reporter\", \"policy\": \"default\", \"capability_bundles\": [\"workspace-tools\", \"other@1\"] }' - \"name\" resolves to the newest version at that moment, then pins it; \"name@N\" pins explicitly. Nothing floats — upgrading = appending a new revision. Omit capability_bundles on a new revision to inherit; [] clears. - Narrowing is remove-only, by "
+ },
+ {
+  "slug": "capabilities",
+  "title": "Capabilities",
+  "heading": "Remote devices (experimental)",
+  "text": "An enrolled computer can serve three read-only tools to an agent: get_system_info, get_health and get_disk_usage. They take no arguments, change nothing, and pass the same gate as any brokered tool. This is an early milestone and is off by default. Turn it on only for a control plane with a single replica, because pending operations are held in memory: # on the control plane, then restart it FLUIDBOX_DEVICES=1 # on the computer to enroll fluidbox endpoint enroll --name dev-machine-01 fluidbox endpoint run The control plane also needs FLUIDBOX_CREDENTIAL_KEY. Enrolling uses its URL and admin token once; endpoint run needs only the identity file that enrolling writes, and serves operations until you stop it. An agent asks for a device through an ordinary connection requirement whose connector URL is fluidbox://device: { \"slot\": \"laptop\", \"connector\": { \"url\": \"fluidbox://device\" }, \"required_tools\": [\"get_health\"], \"binding_mode\": \"organization\" } The computer decides again before running anything. --disable <tool> refuses one locally, and a refusal is recorded in the run's timeline. Revoking the device's connection stops it at once, including in a run already under way."
  },
  {
   "slug": "capabilities",
@@ -515,25 +635,25 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "docker",
   "title": "Docker",
   "heading": "Eval stack — fastest path",
-  "text": "No Rust toolchain, no Node, no external Postgres: git clone https://github.com/hrishikeshdkakkad/fluidbox.git cd fluidbox export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32) # required FIRST; there is no default docker compose -f deploy/docker-compose.eval.yml --profile runners pull ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d The token export has to come before pull: Compose interpolates the whole file for every command, so pull refuses with required variable FLUIDBOX_ADMIN_TOKEN is missing a value if it is not set yet. Open <http://localhost:3000> — the dashboard lives at /app, the control plane API at <http://localhost:8787>. What that starts: Service Image Role --- --- --- postgres postgres:16 bundled database (volume fluidbox-pg) litellm pinned gateway image the only container holding provider keys server ghcr.io/hrishikeshdkakkad/fluidbox-server the Rust control plane, :8787 web ghcr.io/hrishikeshdkakkad/fluidbox-web the dashboard + public site, :3000 The --profile runners pull fetches the two runner images (fluidbox-sandbox-runner, fluidbox-codex-runner) into the host daemon. They are not services: the server spawns them as sibling cont"
+  "text": "No Rust toolchain, no Node, no external Postgres: git clone https://github.com/hrishikeshdkakkad/fluidbox.git cd fluidbox export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32) # required FIRST; there is no default docker compose -f deploy/docker-compose.eval.yml pull sandbox-runner ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d The token export has to come before pull: Compose interpolates the whole file for every command, so pull refuses with required variable FLUIDBOX_ADMIN_TOKEN is missing a value if it is not set yet. Open <http://localhost:3000> — the dashboard lives at /app, the control plane API at <http://localhost:8787>. What that starts: Service Image Role --- --- --- postgres postgres:16 bundled database (volume fluidbox-pg) litellm pinned gateway image holds the inference provider keys server ghcr.io/hrishikeshdkakkad/fluidbox-server the Rust control plane, :8787 web ghcr.io/hrishikeshdkakkad/fluidbox-web the dashboard + public site, :3000 pull sandbox-runner fetches the runner image for the Claude Agent SDK into the host daemon. Runner images are not services: the server spawns them as sibling containers over the mounted Docker socket"
  },
  {
   "slug": "docker",
   "title": "Docker",
   "heading": "From source",
-  "text": "The shortest path from a clone to a real run needs only Docker and a Rust toolchain: export ANTHROPIC_API_KEY=sk-ant-... ./fluidbox quickstart # Postgres + control plane + runner image, then a live agent on a sample repo ./fluidbox run --repo /path/to/your/repo --task \"what you want done\" ./fluidbox up, status, logs and down manage that stack afterwards. The getting started guide walks it end to end. The full developing-and-operating loop adds the dashboard and the model gateway — real secrets, your database, rebuilt images: just setup # idempotent: .env + secrets, web env, pnpm install, runner image just doctor # preflight — validates every environment gotcha, prints the fix just dev # Postgres + (gateway, if .env routes through it) + control plane + dashboard Both use the same .env, the same Postgres container and the same port, so they are one stack rather than two: stop ./fluidbox's control plane (./fluidbox down) before just dev starts its own on :8787. just sandbox-build / just codex-build rebuild the runner images after editing images/ (./fluidbox up rebuilds the Claude runner image for you)."
+  "text": "The shortest path from a clone to a real run needs only Docker and a Rust toolchain: export ANTHROPIC_API_KEY=sk-ant-... ./fluidbox quickstart # Postgres + control plane + runner image, then a live agent on a sample repo ./fluidbox run --repo /path/to/your/repo --task \"what you want done\" ./fluidbox up, status, logs and down manage that stack afterwards. The getting started guide walks it end to end. The full developing-and-operating loop adds the dashboard and the model gateway — real secrets, your database, rebuilt images: just setup # idempotent: .env + secrets, web env, pnpm install, runner image just doctor # preflight — validates every environment gotcha, prints the fix just dev # Postgres + (gateway, if .env routes through it) + control plane + dashboard Both use the same .env, the same Postgres container and the same port, so they are one stack rather than two: stop ./fluidbox's control plane (./fluidbox down) before just dev starts its own on :8787. just sandbox-build, just codex-build, just fx-build, just pi-build and just perplexity-build rebuild the runner images after editing images/ (./fluidbox up rebuilds the Claude runner image for you)."
  },
  {
   "slug": "docker",
   "title": "Docker",
   "heading": "Where the isolation actually is",
-  "text": "Each run gets a fresh container from the harness's runner image, with a bind-mounted workspace copy and a per-session token disguised as its model API key. The workload needs no network egress: model calls terminate at the control plane's facade, credentialed git happened before the sandbox existed, and brokered tools execute control-plane-side. Docker here is the development-grade provider; the same ExecutionProvider seam backs the Kubernetes provider, where runs are Jobs with NetworkPolicy-enforced zero egress."
+  "text": "Each run gets a fresh container from the harness's runner image, with a bind-mounted workspace copy and a per-session token disguised as its model API key. The workload needs no network access: model calls terminate at the control plane's facade, credentialed git happened before the sandbox existed, and brokered tools execute control-plane-side. It still has access by default. The host-dev network mode leaves the internet open and can reach your host, which is convenient for development and is not a boundary. Set FLUIDBOX_NETWORK_MODE=hardened to put each run on an internal network instead. Docker here is the development-grade provider; the same ExecutionProvider seam backs the Kubernetes provider, where each run is a Pod with NetworkPolicy-enforced zero egress."
  },
  {
   "slug": "docker",
   "title": "Docker",
   "heading": "Published images",
-  "text": "Releases publish five images to GHCR (server, web, sandbox-runner, codex-runner, plus the Helm chart as OCI). Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
+  "text": "Releases after 0.8.0 publish eight images to GHCR (server, web, sandbox-runner, codex-runner, fx-runner, pi-runner, perplexity-runner, workspaced, plus the Helm chart as OCI). Pin runner images to the release you deploy — the runner contract is versioned with the server, and a mismatched pair refuses loudly rather than degrading silently."
  },
  {
   "slug": "docker",
@@ -557,7 +677,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "kubernetes",
   "title": "Kubernetes",
   "heading": "How the Kubernetes provider works",
-  "text": "One run becomes one bare Pod in a dedicated sandbox namespace (default fluidbox-sandboxes). The Pod has three parts: ┌─────────────────────── sandbox Pod (per run) ───────────────────────┐ │ initContainer: workspace collector container (long-lived) │ │ pulls the credential-free ───▶ runner container ───▶ │ │ workspace archive from the (Claude SDK or Codex) computes │ │ control plane's PVC the agent runs here a diff │ └──────────────────────────────────────────────────────────────────────┘ ▲ session token only ▲ egress: internal :8788 ONLY │ (no upstream credentials) │ (zeroEgress NetworkPolicy) - The control plane is the authority; the Pod is workload-only. The runner gets a short-lived session token — never a real model, git, or MCP credential. - Workspace materialization is control-plane-side. fluidbox fetches the repo with credentials, archives it, and the Pod pulls a disposable copy. The original repo is never the working tree. - zeroEgress by default. A NetworkPolicy allows the sandbox to reach only the internal control-plane service (:8788) and nothing else — not the internet, not the LLM gateway, not the public API (:8787). - Run admission is gated on proven enforcement. At "
+  "text": "One run becomes one bare Pod in a dedicated sandbox namespace (default fluidbox-sandboxes). The Pod has three parts: ┌─────────────────────── sandbox Pod (per run) ───────────────────────┐ │ initContainer: workspace collector container (long-lived) │ │ pulls the credential-free ───▶ runner container ───▶ │ │ workspace archive from the (any runtime) computes │ │ control plane's PVC the agent runs here a diff │ └──────────────────────────────────────────────────────────────────────┘ ▲ session token only ▲ egress: internal :8788 ONLY │ (no upstream credentials) │ (zeroEgress NetworkPolicy) - The control plane is the authority; the Pod is workload-only. The runner gets a short-lived session token — never a real model, git, or MCP credential. - Workspace materialization is control-plane-side. fluidbox fetches the repo with credentials, archives it, and the Pod pulls a disposable copy. The original repo is never the working tree. - zeroEgress by default. A NetworkPolicy allows the sandbox to reach only the internal control-plane service (:8788) and nothing else — not the internet, not the LLM gateway, not the public API (:8787). - Run admission is gated on proven enforcement. At boot, fl"
  },
  {
   "slug": "kubernetes",
@@ -671,7 +791,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "security",
   "title": "Security model",
   "heading": "Credentials never enter a sandbox",
-  "text": "The same inversion, three times: - Model access — the sandbox's ANTHROPIC_API_KEY is its session token. The LLM facade validates it, enforces the budget stop, swaps in the real upstream credential (held only by the gateway container), and meters the streamed response as it forwards. - Git — the credentialed fetch happens control-plane-side, before the agent exists, with credentials passed to git via ephemeral environment configuration — never argv, never on-disk config. The sandbox sees a bind-mounted copy at /workspace. - Brokered tools — credentialed MCP servers are called by the control plane. The sandbox sends intent; the broker re-verifies the binding (status, authorization generation, owner membership) before touching the sealed credential, then returns a governed result. At rest, every credential is sealed with authenticated encryption — versioned envelope encryption with per-tenant data keys under a KMS-wrapped key-encryption key in hosted deployments — and bound to its tenant and column, so a stolen blob is untransplantable."
+  "text": "The same inversion, three times: - Model access — the sandbox's ANTHROPIC_API_KEY is its session token. The LLM facade validates it, enforces the budget stop, swaps in the real upstream credential (held by the gateway container, or by the control plane when it calls the provider directly), and meters the streamed response as it forwards. - Git — the credentialed fetch happens control-plane-side, before the agent exists, with credentials passed to git via ephemeral environment configuration — never argv, never on-disk config. The sandbox sees a bind-mounted copy at /workspace. - Brokered tools — credentialed MCP servers are called by the control plane. The sandbox sends intent; the broker re-verifies the binding (status, authorization generation, owner membership) before touching the sealed credential, then returns a governed result. At rest, every credential is sealed with authenticated encryption — versioned envelope encryption with per-tenant data keys under a KMS-wrapped key-encryption key in hosted deployments — and bound to its tenant and column, so a stolen blob is untransplantable."
  },
  {
   "slug": "security",
@@ -719,19 +839,19 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "",
-  "text": "A harness is an agent framework running inside a sandbox. fluidbox ships two — the Claude Agent SDK and Codex — and adding a third is a first-class extension point rather than a fork. You need two things: 1. A runner image that implements the HTTP contract below. 2. One arm in the server's harness registry (image and model defaults, plus any per-harness environment extras). That registry is deliberately a plain match statement, not a trait registry or a plugin SDK. There is no Harness trait. The seam is small on purpose. ---"
+  "text": "A harness is a runtime inside a disposable sandbox. FluidBox ships the Claude Agent SDK, Codex, fx, Pi and the Perplexity Search SDK. You need two things: 1. A runner image that implements the HTTP contract below. 2. One arm in the server's harness registry (image and model defaults, plus any per-harness environment extras). That registry is deliberately a plain match statement, not a trait registry or a plugin SDK. There is no Harness trait. The seam is small on purpose. ---"
  },
  {
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "The contract",
-  "text": "Five endpoints. All on the /internal plane. Call Audience Purpose --- --- --- POST /internal/sessions/{id}/permission tool Ask before every tool call POST /internal/sessions/{id}/tools/call tool Invoke a brokered tool POST /internal/sessions/{id}/events control Report timeline events POST /internal/sessions/{id}/heartbeat control Report liveness POST /internal/sessions/{id}/result control Report the final outcome GET /internal/sessions/{id}/workspace workspace Fetch the workspace archive POST /internal/llm/{rest} llm Model requests, via the facade"
+  "text": "These endpoints run on the /internal plane. Call Audience Purpose --- --- --- POST /internal/sessions/{id}/permission tool Ask before every tool call POST /internal/sessions/{id}/tools/call tool Invoke a brokered tool POST /internal/sessions/{id}/events control Report timeline events POST /internal/sessions/{id}/heartbeat control Report liveness POST /internal/sessions/{id}/result control Report the final outcome GET /internal/sessions/{id}/workspace workspace Fetch the workspace archive POST /internal/llm/{rest} llm Model requests, via the facade POST /internal/perplexity/sdk/search/web tool Submit the frozen query through the WebSearch broker"
  },
  {
   "slug": "runner-contract",
   "title": "Building a harness",
-  "heading": "Four tokens, not one",
-  "text": "Your runner receives four audience-scoped tokens. Route each to the calls above. A mismatch returns: { \"error\": \"wrong_audience\" } with status 403. Key your fatal abort on that exact string. It is the one deliberately stable machine code in the API, and the reason is instructive: an older runner that treats a 403 as a generic denial will keep looping while model spend continues. Abort loudly instead, and put a diagnostic on the timeline. On Kubernetes the four tokens arrive as one Secret with four keys, routed per container — the init container sees only the workspace key. Delete the token from the environment before spawning any child process. Both shipped runners do this. It does not cover a same-uid child reading /proc/<pid>/environ for the runner's initial environment; that is a disclosed limit, not a solved problem. ---"
+  "heading": "Token audiences",
+  "text": "Each container receives only the tokens it needs. Route each to the calls above. A mismatch returns: { \"error\": \"wrong_audience\" } with status 403. Key your fatal abort on that exact string. It is the one deliberately stable machine code in the API, and the reason is instructive: an older runner that treats a 403 as a generic denial will keep looping while model spend continues. Abort loudly instead, and put a diagnostic on the timeline. On Kubernetes the four tokens arrive as one Secret with four keys, routed per container — the init container sees only the workspace key. Keep the control credential out of child environments. The entrypoint hands it to Node on a file descriptor before any agent process starts. This prevents passive reads through the initial environment. Same-UID access to process memory remains a separate sandbox limitation. ---"
  },
  {
   "slug": "runner-contract",
@@ -761,7 +881,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "Model requests",
-  "text": "Point your framework's base URL at /internal/llm and use the llm token as its API key. For the Claude Agent SDK that is ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. The sandbox's API key literally is its session token — there is no real provider credential inside a sandbox. The facade validates the token, enforces the budget stop, swaps in the real upstream credential, forwards to the gateway, and tees the streamed response to meter usage. It dispatches on the run's harness, speaking the Anthropic Messages dialect or the OpenAI Responses dialect as appropriate — so if your harness speaks a third dialect, that is the file to extend. Handle 429 (budget exhausted) by stopping cleanly and reporting a result. ---"
+  "text": "Point your framework's base URL at /internal/llm and use the llm token as its API key. For the Claude Agent SDK that is ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY. The sandbox's API key literally is its session token — there is no real provider credential inside a sandbox. The facade validates the token, enforces the budget stop, swaps in the real upstream credential, forwards to the gateway, and tees the streamed response to meter usage. Claude uses Anthropic Messages, Codex uses OpenAI Responses and both fx and Pi send Chat Completions with client-side functions. A pinned FLUIDBOX_REASONING_EFFORT also reaches the native SDK or CLI. The facade enforces it upstream. For fx and Pi, the frozen model selects the provider. Claude models use Anthropic Messages. OpenAI models with reasoning enabled use stateless Responses. The facade meters each original result and converts text and local tool calls into Chat events for the runner. The Perplexity runner uses the tool broker and receives no model token. Handle 429 (budget exhausted) by stopping cleanly and reporting a result. ---"
  },
  {
   "slug": "runner-contract",
@@ -779,7 +899,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "runner-contract",
   "title": "Building a harness",
   "heading": "Reuse what exists",
-  "text": "images/runner-lib/ already implements the contract client plus the broker and sandbox gate shims, and both shipped runners share it. Start there rather than reimplementing the HTTP layer — the audience routing, retry behaviour, and abort semantics are exactly the parts that are easy to get subtly wrong."
+  "text": "images/runner-lib/ already implements the contract client plus the broker and sandbox gate shims, shared by the shipped runners. Start there rather than reimplementing the HTTP layer — the audience routing, retry behaviour, and abort semantics are exactly the parts that are easy to get subtly wrong."
  },
  {
   "slug": "runner-contract",
@@ -797,7 +917,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "authentication",
   "title": "Authentication",
   "heading": "Choosing",
-  "text": "You are… Use Header --- --- --- A script, CI job, or backend service Personal access token Authorization: Bearer fbx_pat_… A single-admin or local deployment Admin token Authorization: Bearer … A webhook or scheduler firing one automation Trigger token Authorization: Bearer … A browser Session cookie __Host-fbx_web + x-fluidbox-csrf A sandbox runner Session token Authorization: Bearer fbx_sess_… ---"
+  "text": "You are… Use Header --- --- --- A person at a terminal fluidbox login handled by the CLI A script, CI job, or backend service Personal access token Authorization: Bearer fbx_pat_… A single-admin or local deployment Admin token Authorization: Bearer … A webhook or scheduler firing one automation Trigger token Authorization: Bearer … A browser Session cookie __Host-fbx_web + x-fluidbox-csrf A sandbox runner Session token Authorization: Bearer fbx_sess_… ---"
  },
  {
   "slug": "authentication",
@@ -810,6 +930,12 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "title": "Authentication",
   "heading": "Personal access tokens",
   "text": "The right choice for machine access. Prefix fbx_pat_. curl -sX POST \"$FLUIDBOX_URL/v1/auth/tokens\" \\ -H 'x-fluidbox-csrf: 1' \\ -H 'content-type: application/json' \\ --cookie \"__Host-fbx_web=$SESSION\" \\ -d '{\"name\":\"ci-runner\",\"expires_in\":2592000}' Three properties worth knowing: - Minting requires a browser session. A PAT can never mint another PAT, so a leaked token cannot quietly extend its own lifetime. - Stored as a SHA-256 digest. The value is returned exactly once and cannot be read back. - Scrubbed from the event ledger. The redactor removes fbx_pat_, fbx_web_, and fbx_sess_ values, and there is a test that pins it. Revoke with DELETE /v1/auth/tokens/{id}."
+ },
+ {
+  "slug": "authentication",
+  "title": "Authentication",
+  "heading": "Signing in from the CLI",
+  "text": "fluidbox login gets one of these tokens without you copying it. The CLI listens on a port on your own computer and opens an approval page. When you approve, the browser hands a two-minute, single-use code to that port, and the CLI exchanges it together with a secret only it holds. - The code goes to the computer that approved it. Someone who sends you their sign-in link gains nothing if you approve it. - It still takes a browser session. Signing out before the exchange cancels it. - The token lasts 30 days and appears in GET /v1/auth/tokens as cli: <computer>. fluidbox logout removes it from the computer. To revoke it early, delete it from a browser session."
  },
  {
   "slug": "authentication",
@@ -833,7 +959,7 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "authentication",
   "title": "Authentication",
   "heading": "Disclosed limits",
-  "text": "Being straight about what this does and does not buy: - A same-uid child process can still read the runner's initial environment via /proc/<pid>/environ. Both runners delete the token from the environment before spawning anything, so the scrub covers spawned processes — true process isolation is a follow-up. - Docker's device host is explicitly not a security boundary. - An old pinned runner image on a new server is unsupported. Current runner libraries abort loudly with a diagnostic on the timeline, but that behaviour lives in the image — a sufficiently old image will instead collapse into silent denial while model spend continues. ---"
+  "text": "Being straight about what this does and does not buy: - The control token reaches the runner on a file descriptor and never appears in its environment, so it cannot be read from /proc/<pid>/environ. The tool and llm tokens do arrive in the environment, and a process running as the same user can also inspect the runner's memory. True process isolation is a follow-up. - Docker's device host is explicitly not a security boundary. - An old pinned runner image on a new server is unsupported. Current runner libraries abort loudly with a diagnostic on the timeline, but that behaviour lives in the image — a sufficiently old image will instead collapse into silent denial while model spend continues. ---"
  },
  {
   "slug": "authentication",
@@ -863,19 +989,25 @@ export const SEARCH_SECTIONS: SearchSection[] = [
   "slug": "api",
   "title": "API overview",
   "heading": "Errors — one shape, everywhere",
-  "text": "{ \"error\": \"agent not found\" } Status codes mean what they say (400 invalid body, 401 missing or bad credential, 403 authenticated but not allowed, 404, 409 conflict — idempotency and concurrency collisions). One deliberately stable machine code exists: wrong_audience, returned when a sandbox token is used outside its audience; runners key their fatal abort on that exact string."
+  "text": "{ \"error\": \"agent not found\" } Status codes mean what they say (400 invalid body, 401 missing or bad credential, 403 authenticated but not allowed, 404, 409 conflict — idempotency and concurrency collisions, 429 run queue full). One deliberately stable machine code exists: wrong_audience, returned when a sandbox token is used outside its audience; runners key their fatal abort on that exact string."
  },
  {
   "slug": "api",
   "title": "API overview",
   "heading": "A complete exchange",
-  "text": "Create an agent once: curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"reviewer\", \"system_prompt\": \"You review diffs for correctness and security.\", \"policy\": \"default\" }' Start a run and read the response: curl -sX POST \"$FLUIDBOX_URL/v1/sessions\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"agent\": \"reviewer\", \"task\": \"Review the diff on branch fix/timeouts.\" }' { \"session\": { \"id\": \"0198f2…\", \"status\": \"initializing\", \"agent_id\": \"0198e1…\", \"task\": \"Review the diff on branch fix/timeouts.\", \"autonomy\": \"governed\", \"created_at\": \"2026-07-30T12:00:00Z\" } } Follow it — stream or poll, both exact: # Server-sent events; resumable with Last-Event-ID: <seq> curl -N \"$FLUIDBOX_URL/v1/sessions/$RUN/events/stream\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" # The same ledger, by sequence number curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/events?after=0\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Decide an approval when the run pauses: curl -sX POST \"$FLUIDBOX_URL/v1/approvals/$ID/decision\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADM"
+  "text": "Create an agent once: curl -sX POST \"$FLUIDBOX_URL/v1/agents\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"name\": \"reviewer\", \"system_prompt\": \"You review diffs for correctness and security.\", \"policy\": \"default\" }' Start a run and read the response: curl -sX POST \"$FLUIDBOX_URL/v1/sessions\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" \\ -H 'content-type: application/json' \\ -d '{ \"agent\": \"reviewer\", \"task\": \"Review the diff on branch fix/timeouts.\" }' { \"session\": { \"id\": \"0198f2…\", \"status\": \"created\", \"agent_id\": \"0198e1…\", \"task\": \"Review the diff on branch fix/timeouts.\", \"autonomy\": \"supervised\", \"created_at\": \"2026-07-30T12:00:00Z\" } } Follow it — stream or poll, both exact: # Server-sent events; resumable with Last-Event-ID: <seq> curl -N \"$FLUIDBOX_URL/v1/sessions/$RUN/events/stream\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" # The same ledger, by sequence number curl -s \"$FLUIDBOX_URL/v1/sessions/$RUN/events?after=0\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_TOKEN\" Decide an approval when the run pauses: curl -sX POST \"$FLUIDBOX_URL/v1/approvals/$ID/decision\" \\ -H \"Authorization: Bearer $FLUIDBOX_ADMIN_"
+ },
+ {
+  "slug": "api",
+  "title": "API overview",
+  "heading": "Health",
+  "text": "GET /v1/health answers while the process is up. GET /v1/health/ready returns 503 when the database is unreachable, so point load balancers at it. Its provider_ok field reports the sandbox provider without affecting the status."
  },
  {
   "slug": "api",
   "title": "API overview",
   "heading": "The reference",
-  "text": "- Operation index — every endpoint across the four planes, generated from the OpenAPI description. - Schemas & examples — the full Redoc reference with request/response schemas. - openapi.yaml — the raw OpenAPI 3.1 document; feed it to a generator or an agent. The description is linted in CI against the same rules the reference is built with — when the Rust surface changes, the spec changes in the same commit or the build goes red."
+  "text": "- Operation index — every endpoint across the four planes, generated from the OpenAPI description. - Schemas & examples — the full Redoc reference with request/response schemas. - openapi.yaml — the raw OpenAPI 3.1 document; feed it to a generator or an agent. A test compares the description with the routes the server registers, so a route that is added, removed or renamed without updating the spec fails the build."
  },
  {
   "slug": "api",

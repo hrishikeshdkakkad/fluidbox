@@ -3,9 +3,11 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { apiGet, apiPost, Approval, isTerminal, Session } from "../lib/api";
-import { splitTask } from "../lib/activity";
-import { ApprovalActions } from "../components/ApprovalActions";
+import { ArrowRight, CalendarClock, ClipboardCheck, Layers, Plus, Settings2 } from "lucide-react";
+import { type Agent, apiGet, apiGetCached, type Approval, type Schedule, type Session, type TriggerSubscription } from "../lib/api";
+import { RecentRuns } from "../components/RecentRuns";
+import { AgentMark, WorkspaceDrawing } from "../components/AgentMark";
+import { describeSchedule, parseCron } from "../components/ScheduleBuilder";
 import { AddServerWizard } from "./capabilities/AddServerWizard";
 import {
   MintedAutomation,
@@ -13,67 +15,61 @@ import {
   RunMode,
   ShowAutomationSecrets,
 } from "../components/RunComposer";
-import { InlineMarkdown, Pill, short, timeAgo } from "../components/bits";
+import { LoadingRows } from "../components/bits";
 import { useSmartPolling } from "../lib/useSmartPolling";
 
-// The home page — a SUMMARY, not a second workbench.
-//
-// Until 2026-08-17 this page embedded three other surfaces wholesale: the run
-// list (Activity's), the automations panel (Activity's), and the resource
-// cards (the Resources page's). It even shipped a worse copy of the run list —
-// unpaginated and unfiltered. Everything here now either cannot be seen
-// elsewhere (pending approvals) or is a number that LINKS to where the real
-// work happens. Nothing is rendered in two places.
-export default function Runs() {
+type Triggers = { subscriptions: TriggerSubscription[]; schedules?: Schedule[] };
+
+export default function Overview() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [composerMode, setComposerMode] = useState<RunMode | null>(null);
   const [agentComposer, setAgentComposer] = useState(false);
   const [showCapabilityWizard, setShowCapabilityWizard] = useState(false);
   const [minted, setMinted] = useState<MintedAutomation | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [hasSnapshot, setHasSnapshot] = useState(false);
-  const [offline, setOffline] = useState(false);
-  const [actionErr, setActionErr] = useState("");
+  const [agents, setAgents] = useState<Agent[] | null>(null);
+  const [triggers, setTriggers] = useState<Triggers | null>(null);
+  const [hasRuns, setHasRuns] = useState(false);
+  const [hasApprovals, setHasApprovals] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
   const router = useRouter();
+  const [section, setSection] = useState("Recent runs");
+  const [draft, setDraft] = useState(0);
+  const [created, setCreated] = useState<Agent | null>(null);
 
   const load = useCallback(async () => {
-    try {
-      const [sessionResponse, approvalResponse] = await Promise.all([
-        apiGet<{ sessions: Session[] }>("/sessions?limit=50"),
-        apiGet<{ approvals: Approval[] }>("/approvals"),
-      ]);
-      setSessions(sessionResponse.sessions);
-      setApprovals(approvalResponse.approvals);
-      setHasSnapshot(true);
-      setOffline(false);
-    } catch {
-      // Keep the last good snapshot, but never present a failed first read as
-      // real zero activity.
-      setOffline(true);
-    } finally {
-      setLoading(false);
-    }
+    const [runs, decisions, catalog, automations] = await Promise.allSettled([
+      apiGet<{ sessions: Session[] }>("/sessions?limit=50"),
+      apiGet<{ approvals: Approval[] }>("/approvals"),
+      apiGetCached<{ agents: Agent[] }>("/agents", { maxAgeMs: 15000 }),
+      apiGetCached<Triggers>("/triggers", { maxAgeMs: 15000 }),
+    ]);
+    const failed: string[] = [];
+    if (runs.status === "fulfilled") {
+      setSessions(runs.value.sessions);
+      setHasRuns(true);
+    } else failed.push("runs");
+    if (decisions.status === "fulfilled") {
+      setApprovals(decisions.value.approvals);
+      setHasApprovals(true);
+    } else failed.push("approvals");
+    if (catalog.status === "fulfilled") setAgents(catalog.value.agents);
+    else failed.push("agents");
+    if (automations.status === "fulfilled") setTriggers(automations.value);
+    else failed.push("automations");
+    setErrors(failed);
   }, []);
+  useSmartPolling(load, 4000);
 
-  useSmartPolling(load, 2500);
-
-  const decide = async (id: string, decision: string) => {
-    setActionErr("");
-    try {
-      await apiPost(`/approvals/${id}/decision`, { decision });
-      void load();
-    } catch (error) {
-      setActionErr(`The decision could not be saved. ${String(error)}`);
-    }
-  };
-
-  const active = sessions.filter((session) => !isTerminal(session.status)).length;
-  const done = sessions.filter((session) => session.status === "completed").length;
-  const terminal = sessions.filter((session) => isTerminal(session.status)).length;
-  const completionRate = terminal > 0 ? `${Math.round((done / terminal) * 100)}%` : "—";
-  // The list is newest-first, so the head is the last thing that happened.
-  const lastRun = sessions[0];
+  const enabled = triggers?.subscriptions.filter(t => t.enabled);
+  const upcoming = (triggers?.schedules ?? [])
+    .filter(s => s.next_fire_at && enabled?.some(t => t.id === s.subscription_id))
+    .sort((a, b) => Date.parse(a.next_fire_at!) - Date.parse(b.next_fire_at!));
+  const views = [
+    { label: "Recent runs", href: "/app/activity" },
+    { label: "Upcoming", count: triggers && upcoming.length, href: "/app/automations" },
+    { label: "Approvals", count: hasApprovals ? approvals.length : null, href: "/app/approvals" },
+  ];
 
   return (
     <>
@@ -84,161 +80,103 @@ export default function Runs() {
           setShowCapabilityWizard={setShowCapabilityWizard}
         />
       </Suspense>
-      <header className="dashboard-header">
-        <div>
-          <h1>Overview</h1>
-          <p>Configure, automate, and monitor governed agent runs.</p>
-        </div>
-        <button className="btn primary" type="button" onClick={() => setComposerMode("once")}>
-          New Run
-        </button>
-      </header>
-
-      <section className="overview-panel panel" aria-labelledby="operations-summary-heading">
-        <div className="overview-panel-head">
+      <section className="work-home">
+        <header className="dashboard-header">
           <div>
-            <h2 id="operations-summary-heading">Operations</h2>
-            <p>Current activity across manual runs and automations.</p>
+            <h1>Agent workspace</h1>
+            {hasRuns && !sessions.length && !!agents?.length && !created && (
+              <p className="first-run-hint">Use the selected agent or create your own. Try a task once, then schedule it from the result.</p>
+            )}
           </div>
-          {/* Control-plane status lives ONCE, in the navigation rail's foot —
-              a second "Operational" chip here just duplicated it. */}
-        </div>
-        {/* Each metric is a link into the workbench with its filter applied:
-            a summary page earns its place by handing off, not by restating. */}
-        <div className="ops-strip" aria-label="Run summary">
-          <Metric
-            label="Active"
-            value={hasSnapshot ? String(active) : "—"}
-            href="/app/activity?filter=live"
-            note={
-              hasSnapshot
-                ? active === 1
-                  ? "sandbox running"
-                  : "sandboxes running"
-                : offline
-                  ? "control plane unavailable"
-                  : "checking…"
-            }
-          />
-          <Metric
-            label="Needs Review"
-            value={hasSnapshot ? String(approvals.length) : "—"}
-            href="/app/activity?filter=attention"
-            attention={approvals.length > 0}
-            note={
-              hasSnapshot
-                ? approvals.length
-                  ? "decision required"
-                  : "no pending decisions"
-                : offline
-                  ? "status unavailable"
-                  : "checking…"
-            }
-          />
-          <Metric
-            label="Completed"
-            value={hasSnapshot ? String(done) : "—"}
-            href="/app/activity?filter=completed"
-            note={hasSnapshot ? "recent runs" : offline ? "history unavailable" : "checking…"}
-          />
-          <Metric
-            label="Success Rate"
-            value={hasSnapshot ? completionRate : "—"}
-            href="/app/activity"
-            note={hasSnapshot ? "terminal runs" : offline ? "history unavailable" : "checking…"}
-          />
-        </div>
-      </section>
-
-      {actionErr && <div className="err">{actionErr}</div>}
-
-      {/* The attention band renders in BOTH states on purpose. A home whose
-          only content is conditional is blank on a quiet day — which is most
-          days — so when nothing is waiting it still says what happened last. */}
-      <section className="attention-section" aria-labelledby="attention-heading">
-        <div className="section-heading">
-          <div>
-            {/* "All clear" is a CLAIM, and we can only make it from a read
-                that succeeded. Without a snapshot the honest answer is that
-                we do not know yet. */}
-            <span className="section-kicker">
-              {approvals.length > 0
-                ? "Action required"
-                : hasSnapshot
-                  ? "Nothing is waiting on you"
-                  : "Waiting on the control plane"}
-            </span>
-            <h2 id="attention-heading">
-              {approvals.length > 0
-                ? "Needs your attention"
-                : hasSnapshot
-                  ? "All clear"
-                  : "Approvals unknown"}
-            </h2>
+          <div className="page-actions">
+            <button className="btn sm" type="button" onClick={() => setComposerMode("automation")}>
+              <CalendarClock size={15} />New automation
+            </button>
+            <button className="btn sm" type="button" onClick={() => setAgentComposer(true)}>
+              <Plus size={16} />New agent
+            </button>
           </div>
-          {approvals.length > 0 && (
-            <span className="section-note">Policy paused these runs before acting.</span>
-          )}
-        </div>
+        </header>
+        {errors.length > 0 && <div role="status" className="note">Couldn’t refresh {errors.join(", ")}. Values may be out of date. <button className="btn ghost" onClick={load}>Retry</button></div>}
+        {agents?.length || created ? (
+          <RunComposer key={draft} inline={{ recent: sessions, created, firstRun: hasRuns && !sessions.length }}
+            onClose={() => { setCreated(null); setDraft(n => n + 1); }}
+            onRunCreated={id => router.push("/app/sessions/" + id)}
+            onAutomationCreated={result => { setCreated(null); setDraft(n => n + 1); setMinted(result); }}
+          />
+        ) : agents ? (
+          <div className="work-welcome">
+            <WorkspaceDrawing />
+            <h2>Create your first agent</h2>
+            <p>Give it instructions, select a model and decide which tools it can use.</p>
+            <div className="page-actions">
+              <button className="btn primary" onClick={() => setAgentComposer(true)}>Create agent</button>
+              <Link className="btn" href="/app/recipes">Browse recipes</Link>
+            </div>
+          </div>
+        ) : !errors.includes("agents") && <LoadingRows />}
 
-        {approvals.length > 0 ? (
-          <div className="attention-list">
-            {approvals.map((approval) => (
-              <div className="approval" key={approval.id}>
-                <span className="approval-label">Review</span>
-                <div className="txt">
-                  <div className="h">
-                    Waiting for you{approval.risk ? ` · ${approval.risk}` : ""} · expires{" "}
-                    {new Date(approval.expires_at).toLocaleTimeString()}
-                  </div>
-                  <div className="d">
-                    <b className="mono">{approval.tool}</b>{" "}
-                    <span className="mono mut">{approval.summary}</span>{" "}
-                    <Link
-                      href={`/app/sessions/${approval.session_id}`}
-                      className="link mono approval-session-link"
-                    >
-                      {short(approval.session_id)}
-                    </Link>
-                  </div>
-                </div>
-                <ApprovalActions
-                  tool={approval.tool}
-                  onDecide={(decision) => decide(approval.id, decision)}
-                />
-              </div>
+        {approvals.length > 0 && section !== "Approvals" && <Link className="review-strip" href="/app/approvals">
+          <ClipboardCheck size={17} /> <strong>{approvals.length} pending {approvals.length === 1 ? "decision" : "decisions"}</strong>
+          <span>Review requests →</span>
+        </Link>}
+
+        <div className="work-tabs" role="group" aria-label="Workspace activity">
+          {views.map(view => <button type="button" key={view.label} aria-pressed={section === view.label} onClick={() => setSection(view.label)}>
+            {view.label}{view.count != null && <span>{view.count}</span>}
+          </button>)}
+          <Link href={views.find(v => v.label === section)!.href} aria-label={"View all " + section.toLowerCase()}>View all <ArrowRight size={14} /></Link>
+        </div>
+        {section === "Recent runs" && (!hasRuns
+          ? errors.includes("runs") ? <p className="feed-empty">Run history unavailable.</p> : <LoadingRows />
+          : !sessions.length ? <p className="feed-empty">Open a run here to see its progress, approvals and final output.</p>
+          : <RecentRuns sessions={sessions.slice(0, 5)} agents={agents ?? []} triggers={triggers?.subscriptions} />)}
+        {section === "Upcoming" && <>
+          {upcoming.map(s => (
+            <Link key={s.id} className="agenda-entry" href={"/app/automations/" + s.subscription_id}>
+              <CalendarClock size={18} />
+              <span><strong>{enabled?.find(t => t.id === s.subscription_id)?.name}</strong>
+                <small>{describeSchedule(parseCron(s.cron), s.timezone)}</small></span>
+              <time dateTime={s.next_fire_at!}>{new Date(s.next_fire_at!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}</time>
+              <ArrowRight size={15} />
+            </Link>
+          ))}
+          {!upcoming.length && <p className="feed-empty">{triggers ? "No upcoming runs scheduled." : errors.includes("automations") ? "Schedule unavailable." : "Checking schedules…"}</p>}
+        </>}
+        {section === "Approvals" && <>
+          {approvals.map(item => (
+            <Link key={item.id} className="agenda-entry" href={"/app/sessions/" + item.session_id}>
+              <ClipboardCheck size={18} /><span><strong>{item.tool}</strong><small>{item.summary}</small></span>
+              <time dateTime={item.expires_at}>Expires {new Date(item.expires_at).toLocaleString()}</time><ArrowRight size={15} />
+            </Link>
+          ))}
+          {!approvals.length && <p className="feed-empty">{hasApprovals ? "No pending approvals." : errors.includes("approvals") ? "Approvals unavailable." : "Checking approvals…"}</p>}
+        </>}
+
+        {!!agents?.length && <section className="home-agents">
+          <header><h2>Your agents</h2><Link href="/app/agents">Manage <ArrowRight size={14} /></Link></header>
+          <div className="agent-tiles">
+            {agents.slice(0, 3).map(agent => (
+              <Link className="agent-tile" key={agent.id} href={"/app/agents/" + agent.id}>
+                <AgentMark name={agent.name} size={34} />
+                <span><strong>{agent.name}</strong><small>{agent.description || "View settings and versions"}</small></span>
+                <Settings2 size={16} />
+              </Link>
             ))}
+            {agents.length < 3 && <Link className="agent-tile add-agent" href="/app/recipes">
+              <Layers size={17} />Browse recipes
+            </Link>}
           </div>
-        ) : (
-          <LastRun session={lastRun} loading={loading} offline={offline && !hasSnapshot} />
-        )}
+        </section>}
       </section>
-
-      {/* Where the work actually lives. These are hand-offs, not previews. */}
-      <nav className="home-handoff" aria-label="Go to">
-        <Link className="handoff-card" href="/app/activity">
-          <strong>Activity</strong>
-          <small>Every run, filtered and paged</small>
-        </Link>
-        <Link className="handoff-card" href="/app/activity#automations-heading">
-          <strong>Automations</strong>
-          <small>Schedules, API endpoints, repository events</small>
-        </Link>
-        <Link className="handoff-card" href="/app/resources">
-          <strong>Resources</strong>
-          <small>Agents, MCP servers, integrations</small>
-        </Link>
-      </nav>
 
       {composerMode && (
         <RunComposer
           initialMode={composerMode}
           onClose={() => setComposerMode(null)}
-          onRunCreated={() => {
+          onRunCreated={id => {
             setComposerMode(null);
-            void load();
-            // The run you just started lives on the workbench, not here.
-            router.push("/app/activity");
+            router.push("/app/sessions/" + id);
           }}
           onAutomationCreated={(automation) => {
             setComposerMode(null);
@@ -253,9 +191,12 @@ export default function Runs() {
           onClose={() => setAgentComposer(false)}
           onRunCreated={() => {}}
           onAutomationCreated={() => {}}
-          onAgentCreated={() => {
+          onAgentCreated={agent => {
             setAgentComposer(false);
-            router.push("/app/resources");
+            setAgents(current => [...(current ?? []).filter(a => a.id !== agent.id), agent]);
+            setCreated(agent);
+            setDraft(n => n + 1);
+            setSection("Recent runs");
           }}
         />
       )}
@@ -269,84 +210,11 @@ export default function Runs() {
           minted={minted}
           onClose={() => {
             setMinted(null);
-            router.push("/app/activity#automations-heading");
+            router.push("/app/automations/" + minted.subscription.id);
           }}
         />
       )}
     </>
-  );
-}
-
-/** One at-a-glance number, and the door it opens. */
-function Metric({
-  label,
-  value,
-  note,
-  href,
-  attention = false,
-}: {
-  label: string;
-  value: string;
-  note: string;
-  href: string;
-  attention?: boolean;
-}) {
-  return (
-    <Link className={`ops-metric${attention ? " attention" : ""}`} href={href}>
-      <span className="metric-label">{label}</span>
-      <strong>{value}</strong>
-      <small>{note}</small>
-    </Link>
-  );
-}
-
-/**
- * The quiet state's content: what happened last. One line, never a list — the
- * point of this page's rewrite was to stop duplicating the run list, and
- * `result_summary` already rides the /sessions payload, so this costs no extra
- * read.
- */
-function LastRun({
-  session,
-  loading,
-  offline,
-}: {
-  session: Session | undefined;
-  loading: boolean;
-  offline: boolean;
-}) {
-  if (loading) return null;
-  if (offline) {
-    // A failed read is never rendered as "no runs" — the standing rule.
-    return (
-      <div className="panel pad last-run">
-        <p className="faint">Run history is unavailable right now. Retrying in the background.</p>
-      </div>
-    );
-  }
-  if (!session) {
-    return (
-      <div className="panel pad last-run">
-        <p className="faint">No runs yet. Start one and it will appear here.</p>
-      </div>
-    );
-  }
-
-  const { headline } = splitTask(session.task);
-  return (
-    <Link className="panel pad last-run" href={`/app/sessions/${session.id}`}>
-      <div className="last-run-head">
-        <span className="metric-label">Last run</span>
-        <Pill status={session.status} />
-        <span className="faint">{timeAgo(session.created_at)}</span>
-      </div>
-      <strong>{headline}</strong>
-      {session.result_summary && (
-        <p>
-          <InlineMarkdown text={session.result_summary} />
-        </p>
-      )}
-    </Link>
   );
 }
 
@@ -364,10 +232,8 @@ function QueryActions({
   const router = useRouter();
 
   useEffect(() => {
-    // Automations moved to the Activity workbench; keep old bookmarks working
-    // rather than silently landing them on a page that no longer lists them.
     if (params.get("view") === "automations") {
-      router.replace("/app/activity#automations-heading");
+      router.replace("/app/automations");
       return;
     }
 

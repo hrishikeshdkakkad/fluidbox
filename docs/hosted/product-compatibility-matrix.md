@@ -155,6 +155,8 @@ Fork PRs freeze `TrustTier::ReadOnly` (all MCP tools stripped from the frozen se
 |---|---|---|
 | Claude Agent SDK (`images/sandbox-runner`) | **Supported** | First-party curated image. |
 | Codex (`images/codex-runner`) | **Supported** | First-party curated image; same HTTP runner contract, same gate. |
+| fx (`images/fx-runner`), Pi (`images/pi-runner`) | **Supported on Docker** | First-party images on the same contract and gate, on OpenAI or Claude models. Run live with Claude models on Docker. OpenAI models and Kubernetes have not been run live. |
+| Perplexity web search (`images/perplexity-runner`) | **Available, not run live** | One brokered query per run. No model token, workspace access or generated answer. Tested offline against the runner contract. |
 | Customer-built runner images | **Deferred** | Hosted v1 ships first-party images only ("curated before custom", PLAN.md invariant 5). Customer images arrive later strictly as signed, versioned images implementing the same runner contract. |
 
 ## Execution providers

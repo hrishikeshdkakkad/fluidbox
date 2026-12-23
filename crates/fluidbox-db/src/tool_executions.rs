@@ -76,11 +76,9 @@ pub enum ClaimOutcome {
 ///     after `complete_tool_execution`, never nested). No tx ever holds a claim
 ///     row while waiting on `sessions`, so it can never block a cancel that holds
 ///     `sessions` while wanting a claim row — the classic cycle never forms.
-///   - The stale-claim sweep (`system_worker`) updates claim rows + reads
-///     `approvals`; it does NOT lock `sessions`, so it never waits on the lock
-///     this tx holds. (Task 6's E12 nests `append_event` inside the approvals CAS
-///     — approvals → sessions — which is a DIFFERENT resource pair; the claim tx's
-///     never touching approvals keeps the two orderings disjoint.)
+///   - The stale-claim sweep (`system_worker`) updates claim rows and reads
+///     approvals without locking sessions. Approval decisions also acquire
+///     the session lock before writing approval rows or ledger entries.
 pub async fn claim_tool_execution(
     pool: &PgPool,
     scope: TenantScope,

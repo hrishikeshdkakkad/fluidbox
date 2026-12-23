@@ -34,7 +34,7 @@ export default function PricingPage() {
             community edition — there is no other edition.
           </p>
           <ul className="price-list">
-            <li>Every capability: gate, approvals, budgets, ledger, triggers, both harnesses</li>
+            <li>Every capability: gate, approvals, budgets, ledger, triggers, every agent runtime</li>
             <li>Docker eval stack and the production Helm chart</li>
             <li>Multi-user posture (SSO, tenancy, KMS sealing) behind explicit flags</li>
             <li>Security fixes on latest main; public roadmap and design doc</li>

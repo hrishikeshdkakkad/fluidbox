@@ -1,0 +1,9 @@
+{
+  "name": "fluidbox-pi-runner",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

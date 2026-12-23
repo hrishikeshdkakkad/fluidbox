@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  activityRequest,
   dayLabel,
   filterSessions,
   groupByDay,
@@ -194,4 +195,11 @@ describe("day grouping", () => {
     expect(groups[0].sessions.map((s) => s.id)).toEqual(["a", "b"]);
     expect(groups[1].sessions.map((s) => s.id)).toEqual(["c"]);
   });
+});
+
+test("asks for a compact window after searching the full run history", () => {
+  expect(activityRequest("", 0, 200)).toBe("/sessions?limit=200&compact=true");
+  const params = new URL(activityRequest("  工具 + 50% & _ ", 200, 200), "http://localhost").searchParams;
+  expect(params.get("q")).toBe("工具 + 50% & _");
+  expect(params.get("offset")).toBe("200");
 });

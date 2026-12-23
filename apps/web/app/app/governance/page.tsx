@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { apiGetCached, apiPost, PolicySummary } from "../../lib/api";
 import { LoadingRows, ModalShell, PageHead } from "../../components/bits";
 
@@ -19,6 +19,7 @@ export default function GovernancePage() {
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [hasSnapshot, setHasSnapshot] = useState(false);
+  const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(() => {
@@ -37,11 +38,12 @@ export default function GovernancePage() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  const visible = policies.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <>
       <PageHead
         title="Governance"
-        sub="What your agents are allowed to do, and what happens when they ask."
+        sub="Control which actions agents can take, which require approval and how unattended runs behave."
         right={
           <button className="btn primary" type="button" onClick={() => setCreating(true)}>
             New policy
@@ -51,6 +53,13 @@ export default function GovernancePage() {
 
       {err && <div className="err">{err}</div>}
 
+      {policies.length > 0 && <div className="workspace-toolbar">
+        <label className="workspace-search">
+          <Search size={16} aria-hidden />
+          <input type="search" aria-label="Search policies" placeholder="Search policies" value={query} onChange={e => setQuery(e.target.value)} />
+        </label>
+        <Link className="link" href="/app/approvals">Review approvals →</Link>
+      </div>}
       <div className="panel">
         {loading ? (
           <LoadingRows />
@@ -58,7 +67,7 @@ export default function GovernancePage() {
           <div className="launch-empty">
             <div>
               <h3>Governance is unavailable.</h3>
-              <p>A failed read is not treated as an empty policy set.</p>
+              <p>Check your connection and try again.</p>
             </div>
             <div className="empty-actions">
               <button
@@ -88,10 +97,11 @@ export default function GovernancePage() {
           </div>
         ) : (
           <div className="policy-rows">
-            {policies.map((p) => (
+            {!visible.length && <p className="empty">No policies match your search.</p>}
+            {visible.map((p) => (
               <Link
                 key={p.id}
-                href={`/governance/${encodeURIComponent(p.name)}`}
+                href={`/app/governance/${encodeURIComponent(p.name)}`}
                 className="policy-row"
               >
                 <div className="policy-row-main">

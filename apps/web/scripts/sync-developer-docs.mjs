@@ -22,7 +22,7 @@
 //                                           examples), one static page
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,10 +43,12 @@ const publicDir = join(webRoot, "public", "docs");
 // below refuses). Presentation order/grouping lives app-side in nav.ts.
 const GUIDES = [
   { slug: "getting-started", file: "guides/getting-started.md", title: "Getting started" },
+  { slug: "cli", file: "guides/cli.md", title: "The CLI" },
   { slug: "concepts", file: "guides/concepts.md", title: "Concepts" },
   { slug: "agents", file: "guides/agents.md", title: "Agents & revisions" },
   { slug: "runs", file: "guides/runs.md", title: "Runs & the timeline" },
   { slug: "triggers", file: "guides/triggers.md", title: "Triggers & schedules" },
+  { slug: "recipes", file: "guides/recipes.md", title: "Recipes" },
   { slug: "governance", file: "guides/governance.md", title: "The permission gate" },
   { slug: "policies", file: "guides/policies.md", title: "Policies" },
   { slug: "approvals", file: "guides/approvals.md", title: "Approvals" },
@@ -58,6 +60,17 @@ const GUIDES = [
   { slug: "authentication", file: "guides/authentication.md", title: "Authentication" },
   { slug: "api", file: "guides/api.md", title: "API overview" },
 ];
+
+const authored = readdirSync(join(docsRoot, "guides"), { withFileTypes: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+  .map((entry) => `guides/${entry.name}`)
+  .sort();
+const registered = GUIDES.map(({ file }) => file).sort();
+if (JSON.stringify(authored) !== JSON.stringify(registered)) {
+  throw new Error(
+    `GUIDES must register each authored guide exactly once.\nAuthored: ${authored.join(", ")}\nRegistered: ${registered.join(", ")}`
+  );
+}
 
 // The hub card shows plain text, so inline markdown is stripped rather than
 // rendered: keep the words, drop the markers.

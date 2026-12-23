@@ -67,18 +67,12 @@ const LEDGER: &[(&str, usize)] = &[
     ("crates/fluidbox-core/src/policy.rs", 2832),
     ("crates/fluidbox-db/src/governance.rs", 1761),
     ("crates/fluidbox-db/src/identity.rs", 4435),
-    // All of it is the single `mod tests`; the production half now lives in the
-    // domain modules beside it. Splitting the tests by domain is the DEFERRED
-    // half of that change, and it has a precondition: three checks read THIS
-    // file by path and assert something is ABSENT or appears EXACTLY ONCE —
-    // `tenant_less_scans_go_through_the_scoped_helpers`,
-    // `conversion_is_only_ever_invoked_rls_bound`, and the fixture-drift grep in
-    // `scripts/db-clean-tests.sh`. Move a test out before widening them to every
-    // test file and they keep passing while guarding nothing.
+    // Domain tests are being split into src/tests/*.rs. Keep the global-scan,
+    // RLS and fixture-drift guards pointed at the full suite.
     ("crates/fluidbox-db/src/lib.rs", 10938),
     ("crates/fluidbox-provider-k8s/src/lib.rs", 1655),
     ("crates/fluidbox-server/src/admin_orgs.rs", 1664),
-    ("crates/fluidbox-server/src/api.rs", 2136),
+    ("crates/fluidbox-server/src/api.rs", 1974),
     ("crates/fluidbox-server/src/auth.rs", 1622),
     ("crates/fluidbox-server/src/bindings.rs", 2039),
     ("crates/fluidbox-server/src/broker.rs", 5317),

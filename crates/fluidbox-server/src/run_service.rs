@@ -12,8 +12,7 @@ use crate::netgrant;
 use crate::orchestrator;
 use crate::state::AppState;
 use fluidbox_core::capability::{
-    narrow_bundles, server_collision, BundleRef, CapabilityBundleDef, ConnectionRequirement,
-    FrozenBundle,
+    narrow_bundles, server_collision, BundleRef, CapabilityBundleDef, FrozenBundle,
 };
 use fluidbox_core::policy::Policy;
 use fluidbox_core::schedule::ConcurrencyPolicy;
@@ -36,6 +35,8 @@ use uuid::Uuid;
 pub enum RevisionSelector {
     /// The agent's current (latest) revision — what manual runs use today.
     Latest,
+    /// Optimistic concurrency precondition for a just-reviewed manual run.
+    Expected(i32),
     /// A subscription-pinned revision; must belong to the agent.
     Pinned(Uuid),
 }
@@ -179,16 +180,16 @@ pub async fn create_run(
     }
 
     // Resolve agent by id or name — SQL-scoped to the caller's tenant.
-    let agent = match Uuid::parse_str(&req.agent) {
-        Ok(id) => fluidbox_db::get_agent(&state.pool, scope, id).await?,
-        Err(_) => fluidbox_db::get_agent_by_name(&state.pool, scope, &req.agent).await?,
-    }
-    .ok_or_else(|| ApiError::BadRequest(format!("unknown agent '{}'", req.agent)))?;
+    let agent = fluidbox_db::get_agent_by_identifier(&state.pool, scope, &req.agent)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest(format!("unknown agent '{}'", req.agent)))?;
 
     let rev = match req.revision {
-        RevisionSelector::Latest => fluidbox_db::latest_revision(&state.pool, scope, agent.id)
-            .await?
-            .ok_or_else(|| ApiError::BadRequest("agent has no revisions".into()))?,
+        RevisionSelector::Latest | RevisionSelector::Expected(_) => {
+            fluidbox_db::latest_revision(&state.pool, scope, agent.id)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("agent has no revisions".into()))?
+        }
         RevisionSelector::Pinned(id) => fluidbox_db::get_revision(&state.pool, scope, id)
             .await?
             .filter(|r| r.agent_id == agent.id)
@@ -199,6 +200,9 @@ pub async fn create_run(
                 ))
             })?,
     };
+    if let RevisionSelector::Expected(expected) = req.revision {
+        verify_reviewed_revision(expected, rev.rev)?;
+    }
     // Fail closed at zero spend: a RunSpec only ever freezes a harness the
     // registry knows. Rows predating harness validation (or edited out of
     // band) refuse here rather than launching an image with no contract.
@@ -209,6 +213,15 @@ pub async fn create_run(
             crate::harness::KNOWN.join(", ")
         )));
     }
+
+    crate::model_catalog::for_runtime(state, &rev.harness)
+        .await
+        .resolve(
+            &rev.harness,
+            Some(&rev.model),
+            rev.reasoning_effort.as_deref(),
+            None,
+        )?;
 
     let policy_row = fluidbox_db::get_policy(&state.pool, scope, rev.policy_id)
         .await?
@@ -330,6 +343,11 @@ pub async fn create_run(
         .map_err(|e| ApiError::Internal(format!("bad stored default workspace: {e}")))?;
     // Mutable: binding resolution stamps the `workspace_fetch` binding id in.
     let mut workspace = WorkspaceSpec::resolve(req.explicit_workspace, revision_default);
+    if rev.harness == crate::harness::PERPLEXITY && !matches!(workspace, WorkspaceSpec::Scratch) {
+        return Err(ApiError::UnprocessableEntity(
+            "Perplexity Search only supports scratch workspaces".into(),
+        ));
+    }
     // Re-gate the EFFECTIVE workspace (see `CreateRun::local_path_authority`):
     // the explicit input was authorized by the caller, but the revision-default
     // fallback was not — and a stored local_copy default must never materialize
@@ -364,12 +382,7 @@ pub async fn create_run(
     // Parse + re-validate the revision's connection requirements. They were
     // validated at append time; re-validate cheaply and fail closed on corrupt
     // stored json before any spend (design §"satisfaction: all", `:367-376`).
-    let requirements: Vec<ConnectionRequirement> =
-        serde_json::from_value(rev.connection_requirements.clone())
-            .map_err(|e| ApiError::Internal(format!("bad stored connection requirements: {e}")))?;
-    fluidbox_core::capability::validate_requirements(&requirements).map_err(|e| {
-        ApiError::UnprocessableEntity(format!("invalid stored connection requirements: {e}"))
-    })?;
+    let requirements = bindings::load_requirements(&state.pool, scope, &rev).await?;
 
     // Who resolved this run (design `resolved_by_principal`), derived from the
     // invocation kind: a directly-authenticated principal is a "user" when its
@@ -497,6 +510,7 @@ pub async fn create_run(
         harness: rev.harness.clone(),
         runner_image: rev.runner_image.clone(),
         model: rev.model.clone(),
+        reasoning_effort: rev.reasoning_effort.clone(),
         system_prompt: rev.system_prompt.clone(),
         task: req.task.clone(),
         workspace: workspace.clone(),
@@ -755,4 +769,34 @@ async fn frozen_capabilities(
         )));
     }
     Ok(bundles)
+}
+
+fn verify_reviewed_revision(expected: i32, current: i32) -> Result<(), ApiError> {
+    if expected <= 0 {
+        return Err(ApiError::BadRequest("expected_rev must be positive".into()));
+    }
+    if current != expected {
+        return Err(ApiError::Conflict(format!(
+            "The agent changed from version {expected} to {current}. Review the new version before starting a run."
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_version_cannot_silently_replace_a_reviewed_run() {
+        assert!(verify_reviewed_revision(2, 2).is_ok());
+        assert!(matches!(
+            verify_reviewed_revision(2, 3),
+            Err(ApiError::Conflict(_))
+        ));
+        assert!(matches!(
+            verify_reviewed_revision(0, 1),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
 }

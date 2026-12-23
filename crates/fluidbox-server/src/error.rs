@@ -181,6 +181,42 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Axum rejects malformed input before entering a handler. Give these responses
+/// the public API envelope without changing protocol endpoints, status, or
+/// headers such as Retry-After. OAuth and the runner plane have other contracts.
+pub async fn json_rejection(response: Response) -> Response {
+    use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+    let status = response.status();
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::PAYLOAD_TOO_LARGE
+    ) || !response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/plain"))
+    {
+        return response;
+    }
+    let (mut head, body) = response.into_parts();
+    let detail = axum::body::to_bytes(body, 16 * 1024)
+        .await
+        .ok()
+        .and_then(|b| String::from_utf8(b.to_vec()).ok())
+        .unwrap_or_else(|| status.to_string());
+    head.headers.remove(CONTENT_LENGTH);
+    head.headers.insert(
+        CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    Response::from_parts(
+        head,
+        Json(json!({"error":detail})).into_response().into_body(),
+    )
+}
+
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         ApiError::Internal(e.to_string())
@@ -301,5 +337,53 @@ mod tests {
             "the operator needs the detail: {logged}"
         );
         assert!(logged.contains("\"error_kind\":\"internal\""), "{logged}");
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::Query,
+        http::{header::CONTENT_TYPE, Request},
+        middleware,
+        routing::{get, post},
+        Router,
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn extractor_failures_are_json_and_preserve_the_status() {
+        let app = Router::new()
+            .route("/body", post(|_: Json<Vec<u32>>| async {}))
+            .route(
+                "/query",
+                get(|_: Query<std::collections::HashMap<String, u32>>| async {}),
+            )
+            .layer(middleware::map_response(json_rejection));
+        for (uri, body, json, status) in [
+            ("/body", "[", true, 400),
+            ("/body", "[false]", true, 422),
+            ("/body", "[]", false, 415),
+            ("/query?limit=abc", "", false, 400),
+        ] {
+            let mut req = Request::builder()
+                .method(if body.is_empty() { "GET" } else { "POST" })
+                .uri(uri);
+            if json {
+                req = req.header(CONTENT_TYPE, "application/json");
+            }
+            let res = app
+                .clone()
+                .oneshot(req.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()[CONTENT_TYPE], "application/json");
+            let bytes = axum::body::to_bytes(res.into_body(), 16384).await.unwrap();
+            let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(parsed["error"].as_str().is_some_and(|s| !s.is_empty()));
+        }
     }
 }

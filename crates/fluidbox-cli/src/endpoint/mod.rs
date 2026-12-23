@@ -38,6 +38,8 @@ mod enroll;
 mod exec;
 mod serve;
 
+/// `fluidbox login` refuses the same addresses `endpoint enroll` warns about.
+pub use config::exposed_on_network;
 use enroll::{enroll, status};
 use serve::serve;
 

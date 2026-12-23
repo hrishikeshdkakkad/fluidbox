@@ -38,8 +38,8 @@ export function SiteHeader() {
       <div className="site-announce">
         <div className="site-container site-announce-inner">
           <span>
-            new: v0.3 — kubernetes-native sandboxes and the multi-user control
-            plane. <Link href="/changelog">read the changelog ›</Link>
+            new: four coding runtimes behind one permission gate.{" "}
+            <Link href="/docs/agents#choosing-a-runtime">choose a runtime ›</Link>
           </span>
           <nav className="site-announce-links" aria-label="Utility">
             <a href={REPO} target="_blank" rel="noreferrer">

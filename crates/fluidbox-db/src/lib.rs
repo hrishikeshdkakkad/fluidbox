@@ -18,6 +18,7 @@ mod approvals;
 mod artifacts;
 mod capability_bundles;
 mod catalog;
+mod cli_login;
 mod connections;
 mod connector_oauth;
 mod events;
@@ -46,6 +47,7 @@ pub use approvals::*;
 pub use artifacts::*;
 pub use capability_bundles::*;
 pub use catalog::*;
+pub use cli_login::*;
 pub use connections::*;
 pub use connector_oauth::*;
 pub use events::*;
@@ -116,6 +118,19 @@ mod tests {
     // inside one — which is exactly the condition under which a global scan can
     // be reasoned about locally. `tenant_less_scans_go_through_the_scoped_helpers`
     // below keeps it that way.
+    // Include every domain test split out of this module in both source guards.
+    fn suite_sources() -> String {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests");
+        let mut text = include_str!("lib.rs").to_owned();
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                text.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+        text
+    }
+
     static GLOBAL_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// This session's slice of a global expired-reservation sweep. The sweep and
@@ -183,7 +198,7 @@ mod tests {
     /// the guard is not itself an occurrence.
     #[test]
     fn tenant_less_scans_go_through_the_scoped_helpers() {
-        let src = include_str!("lib.rs");
+        let src = suite_sources();
         for (needle, helper) in [
             (
                 concat!("sweep_expired_llm", "_reservations("),
@@ -335,8 +350,7 @@ mod tests {
         let (row_a, created_a, status_a) = unpack(a);
         let (row_b, created_b, status_b) = unpack(b);
 
-        // Recovery must see the intent while the session is still ACTIVE
-        // (the crash-between-persist-and-transition window).
+        finalizations::assert_late_failure_fenced(&pool, scope, racer.id).await;
         let pending_while_active = system_worker::pending_finalizations(&pool).await.unwrap();
 
         // Claim semantics: one holder at a time; an early release (the
@@ -348,12 +362,22 @@ mod tests {
         let claim_held = claim_finalization(&pool, scope, racer.id, 420)
             .await
             .unwrap();
-        release_finalization_claim(&pool, scope, racer.id)
+        release_finalization_claim(&pool, scope, claim1.as_ref().unwrap())
             .await
             .unwrap();
         let claim_after_release = claim_finalization(&pool, scope, racer.id, 420)
             .await
             .unwrap();
+
+        // An old owner finishing its shutdown after a takeover cannot
+        // make the new owner's active claim available to a third driver.
+        release_finalization_claim(&pool, scope, claim1.as_ref().unwrap())
+            .await
+            .unwrap();
+        assert!(claim_finalization(&pool, scope, racer.id, 420)
+            .await
+            .unwrap()
+            .is_none());
 
         // Fence session: persist an intent, terminalize legally, release the
         // intent, then try to re-create it and to attach a handle late.
@@ -565,6 +589,14 @@ mod tests {
         let mut listener = PgListener::connect(&url).await.unwrap();
         listener.listen("fluidbox_events").await.unwrap();
 
+        // Other sessions share the channel. Force unrelated traffic even
+        // when this test runs alone on an otherwise idle database.
+        sqlx::query("select pg_notify('fluidbox_events', $1)")
+            .bind(format!("{}:1", Uuid::now_v7()))
+            .execute(&pool)
+            .await
+            .unwrap();
+
         let redactor = Redactor::default();
         let mut seqs = Vec::new();
         for i in 0..3 {
@@ -584,11 +616,20 @@ mod tests {
         }
         assert_eq!(seqs, vec![1, 2, 3]);
 
-        let n = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
-            .await
-            .expect("notify within 5s")
-            .expect("notify ok");
-        assert!(n.payload().starts_with(&session.id.to_string()));
+        let prefix = format!("{}:", session.id);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for seq in seqs {
+                loop {
+                    let n = listener.recv().await.expect("notify ok");
+                    if let Some(observed) = n.payload().strip_prefix(&prefix) {
+                        assert_eq!(observed, seq.to_string());
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("all three notifications for our session within 5s");
 
         let events = events_after(&pool, scope, session.id, 0, 10).await.unwrap();
         assert_eq!(events.len(), 3);
@@ -3865,7 +3906,7 @@ mod tests {
     #[test]
     fn conversion_is_only_ever_invoked_rls_bound() {
         let needle = concat!("select fluidbox_convert_legacy", "_bundles()");
-        let n = include_str!("lib.rs").matches(needle).count();
+        let n = suite_sources().matches(needle).count();
         assert_eq!(
             n, 1,
             "`{needle}` must appear exactly ONCE in fluidbox-db (inside \
@@ -7990,7 +8031,7 @@ mod tests {
         let seeded = seed_queued(pool, 3).await;
 
         let owner = Uuid::now_v7();
-        let one = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let one = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8008,7 +8049,7 @@ mod tests {
         // The claimed row is STILL status='queued' — run() is the single writer
         // of queued → provisioning. Its live lease is what must make it count
         // as occupied, or the next tick admits it a second time.
-        let two = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let two = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8026,7 +8067,7 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        let three = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let three = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8071,7 +8112,7 @@ mod tests {
         let scope_a = TenantScope::assume(tenant_a);
 
         let owner = Uuid::now_v7();
-        let first = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let first = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8090,7 +8131,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mid = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let mid = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8109,7 +8150,7 @@ mod tests {
         // The reap succeeded, so cleanup drops the intent — and only now is the
         // slot free.
         delete_finalization(pool, scope_a, admitted).await.unwrap();
-        let after = system_worker::dispatch_claim(pool, 1, 200, owner, 30)
+        let after = system_worker::dispatch_claim(pool, 1, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8263,7 +8304,7 @@ mod tests {
             .unwrap();
 
         let owner = Uuid::now_v7();
-        let out = system_worker::dispatch_claim(pool, 10, 200, owner, 30)
+        let out = system_worker::dispatch_claim(pool, 10, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8282,7 +8323,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        let full = system_worker::dispatch_claim(pool, 2, 200, owner, 30)
+        let full = system_worker::dispatch_claim(pool, 2, 3600, 200, owner, 30)
             .await
             .unwrap()
             .expect("the lock is free");
@@ -8316,7 +8357,7 @@ mod tests {
             .unwrap();
         assert!(locked);
 
-        let out = system_worker::dispatch_claim(pool, 10, 200, Uuid::now_v7(), 30)
+        let out = system_worker::dispatch_claim(pool, 10, 3600, 200, Uuid::now_v7(), 30)
             .await
             .unwrap();
         assert!(
@@ -8328,7 +8369,7 @@ mod tests {
         // …and the lock is released with the holder's transaction, so the very
         // next tick proceeds.
         assert!(
-            system_worker::dispatch_claim(pool, 10, 200, Uuid::now_v7(), 30)
+            system_worker::dispatch_claim(pool, 10, 3600, 200, Uuid::now_v7(), 30)
                 .await
                 .unwrap()
                 .is_some()
@@ -8406,6 +8447,23 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
+        // Capacity reopens before the expiry sweep. The old row must not
+        // consume a dispatch attempt or crowd out a younger eligible run.
+        let (fresh_tenant, fresh) = seed_queued(pool, 1).await[0];
+        let admitted = system_worker::dispatch_claim(pool, 1, 60, 1, Uuid::now_v7(), 30)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(admitted.claimed.len(), 1);
+        assert_eq!(admitted.claimed[0].id, fresh);
+        let attempts: i32 =
+            sqlx::query_scalar("select dispatch_attempts from sessions where id = $1")
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 0);
+        cleanup_sw_tenant(pool, fresh_tenant).await;
         let expired =
             system_worker::claim_expired_queued_sessions(pool, 60, 100, Uuid::now_v7(), 30)
                 .await
@@ -9713,93 +9771,7 @@ mod tests {
         );
     }
 
-    /// The expiry decision site obeys the same rule: single-winner CAS, one pair
-    /// of events, and a loser (a human who decided first) writes nothing.
-    #[tokio::test]
-    async fn expiry_decision_is_single_winner_and_emits_once() {
-        let Ok(url) = std::env::var("DATABASE_URL") else {
-            eprintln!("skipping: DATABASE_URL not set");
-            return;
-        };
-        let pool = test_connect(&url).await.expect("connect");
-        let (tenant, session_id) = seed_tenant_session(&pool).await;
-        let scope = TenantScope::assume(tenant);
-        // Already past its deadline.
-        let approval = seed_pending_approval(&pool, scope, session_id, "tc-decide", -60).await;
-
-        // Tenant-less global scan too, but the ONE that needs no GLOBAL_SCAN guard
-        // (see the module note): since Phase E it only READS — the decision moved
-        // to the scoped, single-winner `expire_approval_tx` below — so a sibling's
-        // scan cannot take this row away, and asking whether MY approval is in the
-        // batch is already immune to whatever else is in it.
-        let scanned = system_worker::expired_pending_approvals(&pool, 100)
-            .await
-            .unwrap();
-        let seen = scanned.iter().any(|r| r.id == approval.id);
-
-        let pool2 = pool.clone();
-        let (a, b) = tokio::join!(
-            expire_approval_tx(
-                &pool,
-                scope,
-                approval.id,
-                decision_events(session_id, approval.id, "expired", "timeout"),
-            ),
-            expire_approval_tx(
-                &pool2,
-                scope,
-                approval.id,
-                decision_events(session_id, approval.id, "expired", "timeout"),
-            ),
-        );
-        let winners = [a.unwrap(), b.unwrap()]
-            .iter()
-            .filter(|o| o.is_some())
-            .count();
-        let decided = count_events(&pool, scope, session_id, "approval.decided").await;
-        let tool_dec = count_events(&pool, scope, session_id, "tool.decision").await;
-        // The post-wait terminal deny: one winner, and (review Minor A) the event
-        // now rides the claim's OWN transaction, so "won the marker" and "the event
-        // exists" can no longer diverge. Two waiters, two event vectors, one event.
-        let deny_event = || {
-            vec![Redactor::default().scrub(EventEnvelope::new(
-                session_id,
-                Actor::System,
-                EventBody::ToolDecision {
-                    tool_call_id: "tc-decide".into(),
-                    tool: "Bash".into(),
-                    verdict: "deny".into(),
-                    source: "session_terminal".into(),
-                    original_verdict: Some("allow".into()),
-                    reason: Some("session stopped accepting work during the approval wait".into()),
-                },
-            ))]
-        };
-        let m1 = claim_terminal_deny_tx(&pool, scope, approval.id, deny_event())
-            .await
-            .unwrap();
-        let m2 = claim_terminal_deny_tx(&pool, scope, approval.id, deny_event())
-            .await
-            .unwrap();
-        let after_deny = count_events(&pool, scope, session_id, "tool.decision").await;
-        cleanup_sw_tenant(&pool, tenant).await;
-
-        assert!(
-            seen,
-            "the cross-tenant scan finds an over-deadline approval"
-        );
-        assert_eq!(winners, 1, "exactly one replica expires the row");
-        assert_eq!(decided, 1, "expiry ledgers ONE approval.decided");
-        assert_eq!(tool_dec, 1, "expiry ledgers ONE tool.decision");
-        assert!(m1, "the first terminal-deny claim wins");
-        assert!(!m2, "a second waiter's terminal-deny claim emits nothing");
-        assert_eq!(
-            after_deny,
-            tool_dec + 1,
-            "the winning claim appended EXACTLY ONE tool.decision, in its own \
-             transaction; the loser appended none"
-        );
-    }
+    mod approval_lifecycle;
 
     /// Lease steal matrix + the epoch's defining asymmetry: it moves ONLY on an
     /// owner change. Fresh / self-renew / held-by-another-unexpired / expired.

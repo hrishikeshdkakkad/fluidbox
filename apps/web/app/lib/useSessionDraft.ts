@@ -1,75 +1,48 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
+import { storeSessionDraft } from "./session-draft";
 
 /**
- * Keeps a non-secret form draft for the lifetime of this browser tab.
- *
- * Restoration happens after hydration so server markup remains deterministic.
- * Writes are debounced and never leave sessionStorage; callers explicitly clear
- * only after the server accepts the completed form.
+ * Debounce edits in the current tab and flush them on navigation. Clearing a
+ * submitted or discarded form cancels both the timer and the departure flush.
  */
-export function useSessionDraft<T>({
-  key,
-  value,
-  onRestore,
-  shouldPersist,
-  delayMs = 250,
-}: {
-  key: string;
-  value: T;
-  onRestore: (draft: T) => void;
-  shouldPersist: boolean;
-  delayMs?: number;
-}) {
-  const ready = useRef(false);
-  const restoreRef = useRef(onRestore);
-
+export function useSessionDraft<T>(
+  key: string | null,
+  value: T | null,
+  epoch: number,
+  activeHandoffKey: string | null,
+  handoffId: string | null,
+) {
+  const pending = useRef<(() => void) | null>(null);
   useEffect(() => {
-    restoreRef.current = onRestore;
-  }, [onRestore]);
-
-  useEffect(() => {
-    ready.current = false;
-    let readyTimer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      const saved = sessionStorage.getItem(key);
-      if (saved) restoreRef.current(JSON.parse(saved) as T);
-    } catch {
-      // Storage can be unavailable or a previous draft may be malformed.
-      try {
-        sessionStorage.removeItem(key);
-      } catch {
-        // Storage itself is unavailable; the in-memory form still works.
+    if (key === null) return;
+    const write = () => {
+      storeSessionDraft(key, value, epoch);
+      if (activeHandoffKey && handoffId && value !== null) {
+        storeSessionDraft(activeHandoffKey, handoffId, epoch);
       }
-    }
-    // Let state restored above render before new values are eligible to save.
-    readyTimer = setTimeout(() => {
-      ready.current = true;
-    }, 0);
-    return () => {
-      if (readyTimer) clearTimeout(readyTimer);
+      pending.current = null;
     };
-  }, [key]);
+    pending.current = write;
+    const timer = window.setTimeout(() => {
+      if (pending.current === write) write();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeHandoffKey, epoch, handoffId, key, value]);
 
   useEffect(() => {
-    if (!ready.current) return;
-    const timer = setTimeout(() => {
-      try {
-        if (shouldPersist) sessionStorage.setItem(key, JSON.stringify(value));
-        else sessionStorage.removeItem(key);
-      } catch {
-        // The form remains fully usable when storage is disabled or full.
-      }
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [delayMs, key, shouldPersist, value]);
+    const flush = () => pending.current?.();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
 
   return useCallback(() => {
-    try {
-      sessionStorage.removeItem(key);
-    } catch {
-      // Nothing else is required; successful server state is authoritative.
-    }
-  }, [key]);
+    pending.current = null;
+    if (key) storeSessionDraft(key, null, epoch);
+    if (activeHandoffKey && handoffId) storeSessionDraft(activeHandoffKey, null, epoch);
+  }, [activeHandoffKey, handoffId, epoch, key]);
 }

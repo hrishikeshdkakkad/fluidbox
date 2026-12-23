@@ -9,7 +9,7 @@ export function ArchitectureDiagram() {
       className="arch"
       viewBox="0 0 880 470"
       role="img"
-      aria-label="Architecture: CLI, dashboard, CI, and webhooks call the /v1 API of the Rust control plane, which contains the permission gate, approvals, orchestrator, append-only ledger, broker, and LLM facade over Postgres. The disposable sandbox running the agent harness speaks the /internal runner contract; the LLM facade forwards to the LiteLLM gateway which alone holds provider keys; the broker calls credentialed MCP services control-plane-side."
+      aria-label="Architecture: CLI, dashboard, CI, and webhooks call the /v1 API of the Rust control plane, which contains the permission gate, approvals, orchestrator, append-only ledger, broker, and LLM facade over Postgres. The disposable sandbox running the agent harness speaks the /internal runner contract; the LLM facade forwards to the model provider directly or through an optional LiteLLM gateway; the broker calls credentialed MCP services control-plane-side."
     >
       <defs>
         <marker
@@ -77,11 +77,11 @@ export function ArchitectureDiagram() {
       {/* Sandbox */}
       <rect x="12" y="250" width="200" height="150" rx="8" className="arch-box arch-sandbox" />
       <text x="28" y="276" className="arch-title">disposable sandbox</text>
-      <text x="28" y="298" className="arch-sub">Docker / Kubernetes Job</text>
-      <text x="28" y="316" className="arch-sub">harness: Claude Agent SDK,</text>
-      <text x="28" y="330" className="arch-sub">Codex — via one contract</text>
+      <text x="28" y="298" className="arch-sub">Docker / Kubernetes Pod</text>
+      <text x="28" y="316" className="arch-sub">Claude Agent SDK, Codex,</text>
+      <text x="28" y="330" className="arch-sub">fx or Pi — one contract</text>
       <text x="28" y="350" className="arch-sub">/workspace = bind-mounted copy</text>
-      <text x="28" y="368" className="arch-sub">no network egress</text>
+      <text x="28" y="368" className="arch-sub">no provider credentials</text>
 
       <line x1="212" y1="290" x2="248" y2="290" className="arch-line" markerEnd="url(#arr)" />
       <text x="230" y="281" className="arch-wire" textAnchor="middle">/internal</text>
@@ -93,7 +93,7 @@ export function ArchitectureDiagram() {
       {/* LiteLLM */}
       <rect x="668" y="60" width="200" height="86" rx="8" className="arch-box" />
       <text x="684" y="86" className="arch-title">LiteLLM gateway</text>
-      <text x="684" y="108" className="arch-sub">the only holder of</text>
+      <text x="684" y="108" className="arch-sub">optional; can hold the</text>
       <text x="684" y="122" className="arch-sub">provider API keys</text>
       <line x1="630" y1="100" x2="666" y2="100" className="arch-line" markerEnd="url(#arr)" />
 

@@ -13,7 +13,7 @@ import {
 } from "../../../lib/api";
 import { AutomationContract, CopyBlock, TemplateChips } from "../../../components/AutomationContract";
 import { Breadcrumb } from "../../../components/Breadcrumb";
-import { AutomationActivity } from "../../../components/AutomationPanel";
+import { AutomationActivity, RunNowButton, triggerLabel } from "../../../components/AutomationPanel";
 import { MintedAutomation, ShowAutomationSecrets } from "../../../components/RunComposer";
 import { ConfirmAction } from "../../../components/ConfirmAction";
 import { ScheduleBuilder } from "../../../components/ScheduleBuilder";
@@ -33,7 +33,10 @@ export default function AutomationDetail({ params }: { params: Promise<{ id: str
   // The raw rejection, kept unflattened so StateError can read ApiError.kind
   // and tell a deleted automation apart from an outage.
   const [coreError, setCoreError] = useState<unknown>(null);
+  const [tab, setTab] = useState("Activity");
+  const [startError, setStartError] = useState("");
   const [actionErr, setActionErr] = useState("");
+  const [toggling, setToggling] = useState(false);
   const [minted, setMinted] = useState<MintedAutomation | null>(null);
 
   const load = useCallback(async () => {
@@ -53,16 +56,21 @@ export default function AutomationDetail({ params }: { params: Promise<{ id: str
     }
   }, [id]);
   useEffect(() => {
-    void load();
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
   }, [load]);
 
   const toggle = async (subscription: TriggerSubscription) => {
+    if (toggling) return;
+    setToggling(true);
     setActionErr("");
     try {
       await apiPost(`/triggers/${id}/${subscription.enabled ? "disable" : "enable"}`, {});
       await load();
     } catch (error) {
-      setActionErr(String(error));
+      setActionErr(errText(error));
+    } finally {
+      setToggling(false);
     }
   };
 
@@ -116,7 +124,7 @@ export default function AutomationDetail({ params }: { params: Promise<{ id: str
           <StateError
             error={coreError}
             onRetry={() => void load()}
-            notFoundHref="/app/activity#automations-heading"
+            notFoundHref="/app/automations"
             notFoundLabel="All automations"
           />
         ) : (
@@ -157,24 +165,52 @@ export default function AutomationDetail({ params }: { params: Promise<{ id: str
           <p className="automation-intro">
             Runs{" "}
             {agentName ? (
-              <Link className="link" href="/app/agents">
+              <Link className="link" href={`/app/agents/${sub.agent_id}`}>
                 <b>{agentName}</b>
               </Link>
             ) : (
               <span className="mono">{sub.agent_id.slice(0, 8)}</span>
             )}
-            {detail.schedule?.next_fire_at && (
-              <> · next run {new Date(detail.schedule.next_fire_at).toLocaleString()}</>
+            {detail.schedule && <> · {triggerLabel(sub, detail.schedule)}</>}
+            {sub.enabled && detail.schedule?.next_fire_at && (
+              <> · Next run {new Date(detail.schedule.next_fire_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} (local time)</>
             )}
-            {" · "}
-            <Link className="link" href="/app/activity#automations-heading">
-              All automations
-            </Link>
+            {" · "}{sub.autonomy ?? "supervised"}
           </p>
         </div>
         <div className="automation-actions">
-          {/* Rotation kills the current token the moment the new one is
-              minted, and this is now the only place it can be triggered. */}
+          <RunNowButton subscription={sub} onFailure={setStartError} />
+          <button className="btn sm" type="button" disabled={toggling} onClick={() => void toggle(sub)}>
+            {toggling ? "Saving…" : sub.enabled ? "Disable" : "Enable"}
+          </button>
+        </div>
+      </header>
+      {loadErr && <div className="note">Refresh failed — showing the last loaded state. {loadErr}</div>}
+      {actionErr && <div className="err">{actionErr}</div>}
+      {startError && <div className="err" role="alert" id={`run-now-error-${id}`}>Couldn’t start the run. {startError}</div>}
+
+      <div className="work-tabs" role="group" aria-label="Automation details">
+        {["Activity", "Task", "Settings", "API"].map(label =>
+          <button type="button" key={label} aria-pressed={tab === label} onClick={() => setTab(label)}>{label}</button>
+        )}
+      </div>
+      {tab === "Activity" && <section className="automation-detail-section">
+        <h2>Recent runs</h2>
+        <AutomationActivity id={sub.id} onRefresh={toggling ? undefined : setDetail} />
+      </section>}
+      {/* Preserve edits and one-time secrets while switching sections. */}
+      <section className="automation-detail-section" hidden={tab !== "Task"}>
+        <h2>Task template</h2>
+        <TemplateSection detail={detail} onSaved={load} />
+      </section>
+      <section className="automation-detail-section" hidden={tab !== "Settings"}>
+        <h2>Configuration</h2>
+        <SettingsSection detail={detail} onSaved={load} />
+      </section>
+      {tab === "API" && <section className="automation-detail-section">
+        <h2>{hasApiCaller ? "API" : "Trigger details"}</h2>
+        {contract}
+        <div className="credential-action">
           <ConfirmAction
             label="Rotate token"
             title="Rotate this automation's token?"
@@ -182,48 +218,8 @@ export default function AutomationDetail({ params }: { params: Promise<{ id: str
             confirmLabel="Rotate token"
             onConfirm={() => void rotate(sub)}
           />
-          <button className="btn sm" type="button" onClick={() => void toggle(sub)}>
-            {sub.enabled ? "Disable" : "Enable"}
-          </button>
         </div>
-      </header>
-      {loadErr && <div className="note">Refresh failed — showing the last loaded state. {loadErr}</div>}
-      {actionErr && <div className="err">{actionErr}</div>}
-
-      {/* A schedule or repository-event automation has no caller, so leading
-          with an endpoint and its 400/401/409/422 table put the least relevant
-          thing first — the contract itself says "there is no API caller".
-          It stays available, one click away, below what you came for. */}
-      {hasApiCaller && (
-        <section className="automation-detail-section">
-          <h2>API</h2>
-          {contract}
-        </section>
-      )}
-
-      <section className="automation-detail-section">
-        <h2>Configuration</h2>
-        <SettingsSection detail={detail} onSaved={load} />
-      </section>
-
-      <section className="automation-detail-section">
-        <h2>Task template</h2>
-        <TemplateSection detail={detail} onSaved={load} />
-      </section>
-
-      <section className="automation-detail-section">
-        <h2>Activity</h2>
-        <AutomationActivity id={sub.id} />
-      </section>
-
-      {!hasApiCaller && (
-        <section className="automation-detail-section">
-          <details className="advanced-config">
-            <summary>API</summary>
-            {contract}
-          </details>
-        </section>
-      )}
+      </section>}
       {minted && (
         <ShowAutomationSecrets
           minted={minted}
@@ -349,8 +345,8 @@ function SettingsSection({
               <span className="faint">{sub.name}</span>
             </div>
             <div className="row contract-var">
-              <span>Autonomy</span>
-              <span className="faint">{sub.autonomy ?? "policy default"}</span>
+              <span>Approval mode</span>
+              <span className="faint">{sub.autonomy ?? "supervised"}</span>
             </div>
             <div className="row contract-var">
               <span>When another run is active</span>
@@ -374,7 +370,7 @@ function SettingsSection({
               <>
                 <div className="row contract-var">
                   <span>Schedule</span>
-                  <span className="faint mono">{schedule.cron}</span>
+                  <span className="faint">{triggerLabel(sub, schedule)} <code>({schedule.cron})</code></span>
                 </div>
                 <div className="row contract-var">
                   <span>Timezone</span>
@@ -475,7 +471,7 @@ function SettingsSection({
             <button
               className="btn primary sm"
               type="button"
-              disabled={saving}
+              disabled={saving || (!!schedule && !cron.trim())}
               onClick={() => void save()}
             >
               {saving ? "Saving…" : "Save configuration"}

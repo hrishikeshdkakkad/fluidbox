@@ -9,13 +9,18 @@ import {
   apiGet,
   apiGetCached,
   apiPost,
+  errorDetail,
   ResultDelivery,
   Schedule,
   Session,
   TriggerInvocation,
+  TriggerDetail,
   TriggerSubscription,
 } from "../lib/api";
-import { LoadingRows, Pill, short } from "./bits";
+import { CalendarClock, Plus, Search } from "lucide-react";
+import { describeSchedule, parseCron } from "./ScheduleBuilder";
+import { RecentRuns } from "./RecentRuns";
+import { LoadingRows, PageHead, short } from "./bits";
 import { useSmartPolling } from "../lib/useSmartPolling";
 
 export function AutomationPanel({
@@ -27,6 +32,7 @@ export function AutomationPanel({
   refreshKey?: number;
   onCountChange?: (count: number) => void;
 }) {
+  const [query, setQuery] = useState("");
   const [subscriptions, setSubscriptions] = useState<TriggerSubscription[]>([]);
   const [schedules, setSchedules] = useState<Record<string, Schedule>>({});
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -77,21 +83,23 @@ export function AutomationPanel({
   // in this list: a credential-destroying control does not belong at the same
   // weight as "Activity" on a row you scan past.
 
-  return (
-    <section className="automation-panel" aria-labelledby="automations-heading">
-      <div className="section-heading automation-heading">
-        <div>
-          <span className="section-kicker">Saved run configuration</span>
-          <h2 id="automations-heading">Automations</h2>
-          <p className="automation-intro">
-            Configure when a run begins. Every firing still creates a normal governed run with its own audit trail.
-          </p>
-        </div>
-        <button className="btn primary" type="button" onClick={onNew}>
-          Configure automation
-        </button>
-      </div>
+  const filtered = subscriptions.filter(s =>
+    [s.name, s.trigger_kind, agentName(s.agent_id)].some(field => field.toLowerCase().includes(query.trim().toLowerCase()))
+  );
 
+  return (
+    <section className="automation-panel" id="automations-heading">
+      <PageHead title="Automations" sub="Schedule recurring work or start runs from API calls and repository events."
+        right={<button className="btn primary" type="button" onClick={onNew}><Plus size={16} />New automation</button>} />
+      {subscriptions.length > 0 && (
+        <div className="workspace-toolbar">
+          <label className="workspace-search"><Search size={16} aria-hidden />
+            <input type="search" aria-label="Search automations" placeholder="Search by name, agent or trigger"
+              value={query} onChange={e => setQuery(e.target.value)} />
+          </label>
+          <span>{subscriptions.filter(s => s.enabled).length} enabled · {subscriptions.length} total</span>
+        </div>
+      )}
       {err && <div className="err automation-error">{err}</div>}
       {loadErr && <div className="note automation-error">{loadErr}</div>}
 
@@ -102,7 +110,7 @@ export function AutomationPanel({
           <div className="automation-empty">
             <div>
               <h3>Automations are unavailable.</h3>
-              <p>A failed request is not treated as an empty automation list.</p>
+              <p>Check your connection and try again.</p>
             </div>
             <button
               className="btn"
@@ -127,7 +135,8 @@ export function AutomationPanel({
           </div>
         ) : (
           <div className="automation-rows">
-            {subscriptions.map((subscription) => (
+            {!filtered.length && <div className="panel empty">No matching automations. <button className="btn ghost" onClick={() => setQuery("")}>Clear search</button></div>}
+            {filtered.map((subscription) => (
               <AutomationRow
                 key={subscription.id}
                 subscription={subscription}
@@ -151,16 +160,22 @@ export function AutomationPanel({
  * Event automations have no honest "now" (their task needs an event payload)
  * and disabled ones must be enabled first — no button in either case.
  */
-function RunNowButton({ subscription }: { subscription: TriggerSubscription }) {
+export function RunNowButton({
+  subscription,
+  onFailure,
+}: {
+  subscription: TriggerSubscription;
+  onFailure: (message: string) => void;
+}) {
   const router = useRouter();
   const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
-  const [failure, setFailure] = useState("");
 
   if (subscription.trigger_kind === "event" || !subscription.enabled) return null;
 
   const runNow = async () => {
     if (state === "busy") return;
     setState("busy");
+    onFailure("");
     try {
       const response = await apiPost<{ session_id?: string }>(
         `/triggers/${subscription.id}/run-now`,
@@ -169,26 +184,23 @@ function RunNowButton({ subscription }: { subscription: TriggerSubscription }) {
       if (response.session_id) {
         router.push(`/app/sessions/${response.session_id}`);
       } else {
-        setFailure("The run could not be started.");
+        onFailure("The control plane did not return a run ID.");
         setState("failed");
       }
     } catch (error) {
-      setFailure(String(error));
+      onFailure(errorDetail(error));
       setState("failed");
     }
   };
 
   return (
     <button
-      className="btn sm run-now"
+      className="btn primary sm run-now"
       type="button"
       onClick={() => void runNow()}
       disabled={state === "busy"}
-      title={
-        state === "failed"
-          ? failure
-          : "Start a run from this configuration right now"
-      }
+      aria-describedby={state === "failed" ? `run-now-error-${subscription.id}` : undefined}
+      title="Start a run from this configuration right now"
     >
       {state === "busy" ? "Starting…" : state === "failed" ? "Retry" : "Run now"}
     </button>
@@ -198,12 +210,18 @@ function RunNowButton({ subscription }: { subscription: TriggerSubscription }) {
 function KindIcon({ kind }: { kind: string }) {
   const label = kind === "schedule" ? "Schedule" : kind === "event" ? "Event" : "API";
   return (
-    <span className="automation-kind">{label}</span>
+    <span className="automation-kind">{kind === "schedule" && <CalendarClock size={17} aria-hidden />}{label}</span>
   );
 }
 
-function triggerLabel(subscription: TriggerSubscription, schedule?: Schedule) {
-  if (schedule) return `${schedule.cron} · ${schedule.timezone}`;
+export function triggerLabel(subscription: TriggerSubscription, schedule?: Schedule) {
+  if (schedule?.cron) {
+    const parsed = parseCron(schedule.cron);
+    return parsed.frequency === "custom"
+      ? `${schedule.cron} · ${schedule.timezone}`
+      : describeSchedule(parsed, schedule.timezone);
+  }
+  if (subscription.trigger_kind === "schedule") return "Schedule unavailable";
   if (subscription.trigger_kind === "event") {
     const events = (subscription.event_filter?.events || [])
       .map((event) => event.replace("pull_request.", ""))
@@ -226,9 +244,10 @@ function AutomationRow({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [runFailure, setRunFailure] = useState("");
   const details = [
     subscription.pinned_revision_id ? "pinned revision" : null,
-    subscription.autonomy === "autonomous" ? "autonomous" : "supervised",
+    subscription.autonomy ?? "supervised",
     subscription.concurrency_policy !== "allow" ? subscription.concurrency_policy : null,
     subscription.capability_bundles?.length
       ? `${subscription.capability_bundles.length} capability filter${subscription.capability_bundles.length === 1 ? "" : "s"}`
@@ -243,13 +262,13 @@ function AutomationRow({
         className="automation-row-main"
         onClick={(event) => {
           if ((event.target as HTMLElement).closest("button, a")) return;
-          router.push(`/automations/${subscription.id}`);
+          router.push(`/app/automations/${subscription.id}`);
         }}
       >
         <KindIcon kind={subscription.trigger_kind} />
         <div className="automation-copy">
           <div className="automation-title-line">
-            <Link className="link" href={`/automations/${subscription.id}`}>
+            <Link className="link" href={`/app/automations/${subscription.id}`}>
               <strong>{subscription.name}</strong>
             </Link>
             <span className={`badge ${subscription.enabled ? "ok" : ""}`}>
@@ -259,12 +278,17 @@ function AutomationRow({
           <div className="automation-meta">
             <span>Runs <b>{agentName}</b></span>
             <span>·</span>
-            <span className="mono">{triggerLabel(subscription, schedule)}</span>
+            <span>{triggerLabel(subscription, schedule)}</span>
           </div>
           {details.length > 0 && <div className="automation-detail-line">{details.join(" · ")}</div>}
-          {schedule?.next_fire_at && (
+          {subscription.enabled && schedule?.next_fire_at && (
             <div className="automation-detail-line">
-              Next run {new Date(schedule.next_fire_at).toLocaleString()}
+              Next run {new Date(schedule.next_fire_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} (local time)
+            </div>
+          )}
+          {runFailure && (
+            <div className="err" id={`run-now-error-${subscription.id}`} role="alert">
+              Couldn’t start the run. {runFailure}
             </div>
           )}
         </div>
@@ -274,7 +298,7 @@ function AutomationRow({
             that is already a link. "Open →" was the third way to do the same
             thing; rotation moved to the detail page, behind a confirm. */}
         <div className="automation-actions">
-          <RunNowButton subscription={subscription} />
+          <RunNowButton subscription={subscription} onFailure={setRunFailure} />
           <button className="btn ghost sm" type="button" onClick={() => setOpen((current) => !current)}>
             {open ? "Hide activity" : "Activity"}
           </button>
@@ -292,20 +316,19 @@ function AutomationRow({
   );
 }
 
-export function AutomationActivity({ id }: { id: string }) {
+export function AutomationActivity({ id, onRefresh }: { id: string; onRefresh?: (detail: TriggerDetail) => void }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [deliveries, setDeliveries] = useState<ResultDelivery[]>([]);
   const [invocations, setInvocations] = useState<TriggerInvocation[]>([]);
+  const [subscription, setSubscription] = useState<TriggerSubscription | null>(null);
   const [hasSnapshot, setHasSnapshot] = useState(false);
   const [pollError, setPollError] = useState<unknown>(null);
 
   const poll = useCallback(async () => {
     try {
-      const response = await apiGet<{
-        sessions: Session[];
-        deliveries: ResultDelivery[];
-        invocations?: TriggerInvocation[];
-      }>(`/triggers/${id}`);
+      const response = await apiGet<TriggerDetail>(`/triggers/${id}`);
+      onRefresh?.(response);
+      setSubscription(response.subscription);
       setSessions(response.sessions);
       setDeliveries(response.deliveries);
       setInvocations(response.invocations || []);
@@ -319,7 +342,7 @@ export function AutomationActivity({ id }: { id: string }) {
       // "No runs yet." reported an outage as an automation that had never run.
       setPollError(error);
     }
-  }, [id]);
+  }, [id, onRefresh]);
   useSmartPolling(poll, 4000);
 
   // A failed read is never rendered as empty.
@@ -327,40 +350,36 @@ export function AutomationActivity({ id }: { id: string }) {
     return <StateError error={pollError} onRetry={() => void poll()} />;
   }
 
+  if (!hasSnapshot) return <LoadingRows rows={2} />;
+
   return (
     <div className="automation-activity">
-      <ActivityColumn title="Recent runs" empty="No runs yet.">
-        {sessions.map((session) => (
-          <div key={session.id} className="activity-line">
-            <Link className="link mono" href={`/sessions/${session.id}`}>
-              {short(session.id)}
-            </Link>
-            <span className="activity-task">{session.task}</span>
-            <Pill status={session.status} />
-          </div>
-        ))}
-      </ActivityColumn>
-
-      <ActivityColumn title="Firings & skips" empty="No invocations yet.">
+      <div className="automation-recent">
+        {!!pollError && <p className="note" role="status">Couldn’t refresh activity. Showing the last available runs.</p>}
+        {sessions.length ? <RecentRuns sessions={sessions} triggers={subscription ? [subscription] : []} /> : <p className="feed-empty">No runs yet. Open a run here to see its output and timeline.</p>}
+      </div>
+      {!!invocations.length && <ActivityColumn title="Trigger history" empty="No invocations yet.">
         {invocations.map((invocation) => (
           <div key={invocation.id} className="activity-line">
-            <span className="activity-task mono" title={invocation.idempotency_key}>
-              {invocation.idempotency_key}
+            <span className="activity-task" title={invocation.idempotency_key}>
+              {invocation.idempotency_key.startsWith("manual-") ? "Run now" :
+                invocation.idempotency_key.startsWith("sched:") ? "Scheduled" : "Triggered"}
+              {" · "}<time dateTime={invocation.created_at}>{new Date(invocation.created_at).toLocaleString()}</time>
             </span>
             {invocation.session_id ? (
-              <Link className="link mono" href={`/sessions/${invocation.session_id}`}>
-                {short(invocation.session_id)}
+              <Link className="link" href={`/app/sessions/${invocation.session_id}`}>
+                Open run
               </Link>
             ) : (
-              <span className="badge warn" title={invocation.skip_reason || undefined}>
-                {invocation.skip_reason ? "skipped" : "pending"}
+              <span className="badge warn">
+                {invocation.skip_reason ? "Skipped · " + invocation.skip_reason.replaceAll("_", " ") : "Pending"}
               </span>
             )}
           </div>
         ))}
-      </ActivityColumn>
+      </ActivityColumn>}
 
-      <ActivityColumn title="Result delivery" empty="No deliveries yet.">
+      {!!deliveries.length && <ActivityColumn title="Result delivery" empty="No deliveries yet.">
         {deliveries.map((delivery) => (
           <div key={delivery.id} className="activity-line">
             <span className="activity-task mono">{(delivery.destination.url || "Internal result").slice(0, 32)}</span>
@@ -370,7 +389,7 @@ export function AutomationActivity({ id }: { id: string }) {
             </span>
           </div>
         ))}
-      </ActivityColumn>
+      </ActivityColumn>}
     </div>
   );
 }

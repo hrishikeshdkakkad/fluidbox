@@ -63,6 +63,8 @@ pub const TRANSIT_LOGIN: &str = "login";
 pub const TRANSIT_OAUTH_BOOT: &str = "oauth-boot";
 /// The `github_app.rs` flow tokens (`gh-boot` / `gh-manifest` / `gh-install`).
 pub const TRANSIT_GITHUB_APP_FLOW: &str = "github-app-flow";
+/// The `cli_login.rs` approval code (browser → loopback → token exchange).
+pub const TRANSIT_CLI_LOGIN: &str = "cli-login";
 
 /// The sealed families = the sealed `table.column` pairs. `Display` renders
 /// `"table.column"` — the AAD's family segment and the human label in boot-gate
@@ -399,7 +401,7 @@ impl Sealer {
     /// FORMAT CHANGE (Phase D final review): the v2 AAD gained the purpose
     /// segment, so a token sealed by a BUILD BEFORE this change fails to open
     /// after the upgrade (KMS mode only — legacy seals carry no AAD). That is
-    /// acceptable: all three transit tokens are minutes-TTL flow tokens, so an
+    /// acceptable: all four transit tokens are minutes-TTL flow tokens, so an
     /// in-flight one simply fails verification and the user restarts the flow.
     pub async fn seal_token(&self, purpose: &str, plaintext: &str) -> anyhow::Result<Vec<u8>> {
         match &self.inner.kms {
@@ -903,19 +905,28 @@ mod tests {
             open_with_dek(&dek, &transit_aad(TRANSIT_LOGIN), &blob).unwrap(),
             "state"
         );
-        for other in [TRANSIT_OAUTH_BOOT, TRANSIT_GITHUB_APP_FLOW] {
+        for other in [
+            TRANSIT_OAUTH_BOOT,
+            TRANSIT_GITHUB_APP_FLOW,
+            TRANSIT_CLI_LOGIN,
+        ] {
             assert!(
                 open_with_dek(&dek, &transit_aad(other), &blob).is_err(),
                 "purpose '{other}' must not open a '{TRANSIT_LOGIN}' token"
             );
         }
-        // The three purposes are distinct strings under one namespace.
-        let aads = [TRANSIT_LOGIN, TRANSIT_OAUTH_BOOT, TRANSIT_GITHUB_APP_FLOW]
-            .map(transit_aad)
-            .to_vec();
+        // The four purposes are distinct strings under one namespace.
+        let aads = [
+            TRANSIT_LOGIN,
+            TRANSIT_OAUTH_BOOT,
+            TRANSIT_GITHUB_APP_FLOW,
+            TRANSIT_CLI_LOGIN,
+        ]
+        .map(transit_aad)
+        .to_vec();
         assert!(aads.iter().all(|a| a.starts_with("fbx:v2:transit:")));
         let unique: std::collections::HashSet<_> = aads.iter().collect();
-        assert_eq!(unique.len(), 3, "transit purposes must not collide");
+        assert_eq!(unique.len(), 4, "transit purposes must not collide");
     }
 
     // ─── D4 retirement gate (the pure half — all four quadrants) ────────────

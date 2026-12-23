@@ -39,6 +39,7 @@ const SECRETS = {
   "tool token": [`fbx_sess_${"b".repeat(32)}`, "b".repeat(32)],
   "device token": [`fbx_dev_${"j".repeat(32)}`, "j".repeat(32)],
   "anthropic key": [`sk-ant-api03-${"c".repeat(40)}`, "c".repeat(40)],
+  "perplexity key": ["pplx-" + "p".repeat(40), "p".repeat(40)],
   "openai key": [`sk-${"d".repeat(32)}`, "d".repeat(32)],
   "github pat": [`ghp_${"e".repeat(36)}`, "e".repeat(36)],
   "aws key id": ["AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"],

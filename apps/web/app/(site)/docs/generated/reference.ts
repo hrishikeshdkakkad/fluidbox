@@ -15,7 +15,7 @@ export type TagGroup = { name: string; tags: TagSection[] };
 
 export const API_TITLE = "fluidbox Control Plane API";
 export const API_VERSION = "0.3.0";
-export const OPERATION_COUNT = 106;
+export const OPERATION_COUNT = 127;
 export const GROUPS: TagGroup[] = [
   {
     "name": "Public API",
@@ -29,7 +29,7 @@ export const GROUPS: TagGroup[] = [
             "method": "GET",
             "path": "/v1/sessions",
             "summary": "List runs",
-            "description": "",
+            "description": "Omit offset, q, and known_version when compact mode is off.",
             "security": [
               "adminToken"
             ],
@@ -40,7 +40,7 @@ export const GROUPS: TagGroup[] = [
             "method": "POST",
             "path": "/v1/sessions",
             "summary": "Start a run",
-            "description": "Freezes an immutable `RunSpec` and begins provisioning. The response\nreturns immediately with the new run in `created`; watch\n`/v1/sessions/{id}/events/stream` for progress.\n\nWhat gets frozen: the agent revision's model and system prompt, a full\npolicy snapshot, the resolved workspace, the effective budgets, and the\ncapability surface after any per-run narrowing. Nothing you change\nafterwards affects this run.\n",
+            "description": "Freezes an immutable `RunSpec` and returns the new run immediately.\nIts status may be `queued` when it is waiting for capacity. Watch\n`/v1/sessions/{id}/events/stream` for progress.\n\nWhat gets frozen: the agent revision's model and system prompt, a full\npolicy snapshot, the resolved workspace, the effective budgets, and the\ncapability surface after any per-run narrowing. Nothing you change\nafterwards affects this run.\n",
             "security": [
               "adminToken"
             ],
@@ -190,7 +190,7 @@ export const GROUPS: TagGroup[] = [
             "method": "GET",
             "path": "/v1/agents",
             "summary": "List agents",
-            "description": "",
+            "description": "Returns agents in name order with an ID tie-breaker.",
             "security": [
               "adminToken"
             ],
@@ -201,7 +201,7 @@ export const GROUPS: TagGroup[] = [
             "method": "POST",
             "path": "/v1/agents",
             "summary": "Register an agent",
-            "description": "Creates the agent and its first revision. The model, system prompt,\npolicy, and budgets all live on the revision — to change any of them\nlater, append a revision rather than mutating this one.\n",
+            "description": "Creates the agent and its first revision in one transaction. A name\nalready used in the tenant returns 409. The model, system prompt,\npolicy, and budgets all live on the revision — to change any of them\nlater, append a revision rather than mutating this one.\n",
             "security": [
               "adminToken"
             ],
@@ -223,7 +223,7 @@ export const GROUPS: TagGroup[] = [
             "method": "POST",
             "path": "/v1/agents/{id}/revisions",
             "summary": "Append a revision",
-            "description": "The only way to change an agent. Omitted fields inherit from the latest\nrevision; an explicit empty array clears a list (this is how you drop\nevery capability pin, and how a bundle upgrade lands — re-resolving\n`\"name\"` pins the newest version as of now).\n\nIn-flight runs are unaffected: they are governed by the snapshot they\nfroze at creation.\n",
+            "description": "The only way to change an agent. Omitted fields inherit from the latest\nrevision; an explicit empty array clears a list (this is how you drop\nevery capability pin, and how a bundle upgrade lands — re-resolving\n`\"name\"` pins the newest version as of now).\n\nSend `base_rev` from the loaded revision when editing. A changed head\nreturns 409. A request without `base_rev` compares against the head it\nreads while preparing the revision.\n\nIn-flight runs are unaffected: they are governed by the snapshot they\nfroze at creation.\n",
             "security": [
               "adminToken"
             ],
@@ -385,6 +385,28 @@ export const GROUPS: TagGroup[] = [
             "public": false
           },
           {
+            "id": "updateTrigger",
+            "method": "PATCH",
+            "path": "/v1/triggers/{id}",
+            "summary": "Update a trigger subscription",
+            "description": "Updates future invocations. Omitted fields stay as saved. An empty callback URL clears the callback, and changing it returns the new secret once.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "runTriggerNow",
+            "method": "POST",
+            "path": "/v1/triggers/{id}/run-now",
+            "summary": "Fire an enabled trigger manually",
+            "description": "Uses the stored trigger configuration and renders the task at the current time. Repository event subscriptions require an actual event.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
             "id": "invokeTrigger",
             "method": "POST",
             "path": "/v1/triggers/{id}/invoke",
@@ -434,6 +456,144 @@ export const GROUPS: TagGroup[] = [
             "path": "/v1/triggers/{id}/rotate_token",
             "summary": "Rotate the trigger token",
             "description": "Mints a replacement and retires the old one. The new token is returned\nexactly once. Rotation replaces the credential, not the authority — the\nreplacement still polls runs created before it existed.\n",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          }
+        ]
+      },
+      {
+        "name": "Recipes",
+        "description": "Versioned templates and their deployed instances.",
+        "operations": [
+          {
+            "id": "listRecipes",
+            "method": "GET",
+            "path": "/v1/recipes",
+            "summary": "List visible recipes",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "createRecipe",
+            "method": "POST",
+            "path": "/v1/recipes",
+            "summary": "Create a custom recipe",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "getRecipe",
+            "method": "GET",
+            "path": "/v1/recipes/{slug}",
+            "summary": "Get a recipe and its latest version",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "appendRecipeVersion",
+            "method": "POST",
+            "path": "/v1/recipes/{slug}/versions",
+            "summary": "Append a custom recipe version",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "deployRecipe",
+            "method": "POST",
+            "path": "/v1/recipes/{slug}/deploy",
+            "summary": "Deploy the latest recipe version",
+            "description": "A dry run returns the rendered plan without creating an instance. A deployment may attempt a first run and reports its result separately.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "listRecipeInstances",
+            "method": "GET",
+            "path": "/v1/recipes/instances",
+            "summary": "List recipe deployments",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "getRecipeInstance",
+            "method": "GET",
+            "path": "/v1/recipes/instances/{id}",
+            "summary": "Get a recipe deployment",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "deleteRecipeInstance",
+            "method": "DELETE",
+            "path": "/v1/recipes/instances/{id}",
+            "summary": "Delete a recipe deployment",
+            "description": "Disables subscriptions and records the deletion. Agents, policies, and run history are retained.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "pauseRecipeInstance",
+            "method": "POST",
+            "path": "/v1/recipes/instances/{id}/pause",
+            "summary": "Pause a recipe deployment",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "resumeRecipeInstance",
+            "method": "POST",
+            "path": "/v1/recipes/instances/{id}/resume",
+            "summary": "Resume a recipe deployment",
+            "description": "",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "runRecipeInstance",
+            "method": "POST",
+            "path": "/v1/recipes/instances/{id}/run",
+            "summary": "Start a run using a deployment's saved parameters",
+            "description": "The deployment must be active and define an on-demand run.",
+            "security": [
+              "adminToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "upgradeRecipeInstance",
+            "method": "POST",
+            "path": "/v1/recipes/instances/{id}/upgrade",
+            "summary": "Upgrade a deployment to the latest recipe version",
+            "description": "Overrides merge with saved parameters. A dry run returns only the plan. A structural change requires a new deployment.",
             "security": [
               "adminToken"
             ],
@@ -723,13 +883,54 @@ export const GROUPS: TagGroup[] = [
             "public": false
           },
           {
+            "id": "getSignInMethods",
+            "method": "GET",
+            "path": "/v1/auth/methods",
+            "summary": "How a CLI can sign in",
+            "description": "Unauthenticated. `browser_login` is true when `fluidbox login` can use a browser here.",
+            "security": [],
+            "public": true
+          },
+          {
+            "id": "cliApprovalPage",
+            "method": "GET",
+            "path": "/v1/auth/cli",
+            "summary": "Approve a CLI sign-in",
+            "description": "The page `fluidbox login` opens. It names the signed-in person and the\ncomputer asking. Navigate a browser here; do not call it\nprogrammatically.\n",
+            "security": [
+              "sessionCookie"
+            ],
+            "public": false
+          },
+          {
+            "id": "approveCliLogin",
+            "method": "POST",
+            "path": "/v1/auth/cli/approve",
+            "summary": "Approve a CLI sign-in (the page's button)",
+            "description": "**Requires a browser session.** Answers a redirect to\n`http://127.0.0.1:{port}/callback` carrying a sealed code that is valid\nfor two minutes.\n",
+            "security": [
+              "sessionCookie"
+            ],
+            "public": false
+          },
+          {
+            "id": "redeemCliLogin",
+            "method": "POST",
+            "path": "/v1/auth/cli/token",
+            "summary": "Exchange an approved code for a token",
+            "description": "Unauthenticated by design: the sealed code and its PKCE verifier are the\nauthentication. A code works once, and only while the browser session\nthat approved it is still signed in. The token is a personal access\ntoken that lasts 30 days.\n",
+            "security": [],
+            "public": true
+          },
+          {
             "id": "listPats",
             "method": "GET",
             "path": "/v1/auth/tokens",
             "summary": "List personal access tokens",
             "description": "Metadata only — token values are stored as SHA-256 digests and cannot be read back.",
             "security": [
-              "sessionCookie"
+              "sessionCookie",
+              "pat"
             ],
             "public": false
           },
@@ -890,7 +1091,7 @@ export const GROUPS: TagGroup[] = [
             "method": "GET",
             "path": "/v1/health/ready",
             "summary": "Readiness probe",
-            "description": "Reports whether the control plane can serve real traffic, which\nincludes reaching the database. Use this one for load-balancer\nreadiness; use `/v1/health` for liveness.\n",
+            "description": "Reports whether the control plane can serve real traffic, which\nrequires the database. `provider_ok` reports the sandbox provider\nbut does not affect the status. Use this one for load-balancer\nreadiness; use `/v1/health` for liveness.\n",
             "security": [],
             "public": true
           },
@@ -1003,11 +1204,22 @@ export const GROUPS: TagGroup[] = [
             "public": false
           },
           {
+            "id": "perplexityWebSearch",
+            "method": "POST",
+            "path": "/internal/perplexity/sdk/search/web",
+            "summary": "Run the frozen task as one governed web search",
+            "description": "The Perplexity Search SDK presents the tool token. The server checks\nthe frozen query, WebSearch decision and budget. Retries share one\nexecution claim. Only the control plane holds the provider key.\n",
+            "security": [
+              "sessionToken"
+            ],
+            "public": false
+          },
+          {
             "id": "llmFacade",
             "method": "POST",
             "path": "/internal/llm/{rest}",
             "summary": "The LLM facade",
-            "description": "The sandbox's `ANTHROPIC_API_KEY` **is its session token** — there is no\nreal provider key inside a sandbox, ever.\n\nThe facade validates the token, enforces the budget stop, swaps in the\nreal upstream credential, forwards to the gateway, and tees the\nstreaming response to meter usage. It dispatches on the run's harness,\nspeaking the Anthropic Messages dialect or the OpenAI Responses dialect\nas appropriate.\n\nAdmission books a durable, request-keyed reservation whose primary key\nbecomes the usage entry's external id — which is what makes a retry and\na late drain idempotent.\n",
+            "description": "The sandbox's `ANTHROPIC_API_KEY` **is its session token** — there is no\nreal provider key inside a sandbox, ever.\n\nThe facade validates the token, enforces the budget stop, swaps in the\nreal upstream credential, forwards to the gateway, and tees the\nstreaming response to meter usage. It dispatches on the run's harness,\nusing Anthropic Messages for Claude, OpenAI Responses for Codex and\nChat Completions for fx and Pi.\n\nAdmission books a durable, request-keyed reservation whose primary key\nbecomes the usage entry's external id — which is what makes a retry and\na late drain idempotent.\n",
             "security": [
               "sessionToken"
             ],
@@ -1259,6 +1471,39 @@ export const GROUPS: TagGroup[] = [
             "description": "App-level ingress, verified against the **registration's** sealed\nwebhook secret. The connection is resolved from the verified payload's\ninstallation id and fed into the same pipeline as connection-level\ningress.\n\nLifecycle database failures answer `5xx` on purpose so GitHub retries —\nnever swallow-and-acknowledge.\n",
             "security": [],
             "public": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Device protocol",
+    "tags": [
+      {
+        "name": "Device protocol",
+        "description": "Callbacks used by an enrolled device when device support is enabled.",
+        "operations": [
+          {
+            "id": "pollDeviceOperation",
+            "method": "POST",
+            "path": "/v1/devices/{id}/poll",
+            "summary": "Poll for a device operation",
+            "description": "Long-poll callback for the enrolled device protocol. Requires device support on the control plane.",
+            "security": [
+              "deviceToken"
+            ],
+            "public": false
+          },
+          {
+            "id": "submitDeviceOperationResult",
+            "method": "POST",
+            "path": "/v1/devices/{id}/operations/{op_id}/result",
+            "summary": "Submit a device operation result",
+            "description": "The operation must match the path and have a live lease belonging to this device.",
+            "security": [
+              "deviceToken"
+            ],
+            "public": false
           }
         ]
       }

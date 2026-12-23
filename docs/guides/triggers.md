@@ -71,8 +71,9 @@ curl -s -X POST $API/v1/triggers -H "$H" -H "content-type: application/json" -d 
 }'
 ```
 
-- `cron` is standard 5-field (a 6/7-field form with seconds exists for tests).
-- Firing is **exactly-once** — a deterministic claim row per fire time makes restarts and racing workers safe.
+- `cron` takes five fields in order: minute, hour, day of month, month, weekday. You can add seconds before the minute field and, when using seconds, a year after the weekday field.
+- When importing from Unix cron, use weekday names such as `SUN` or `MON-FRI`. FluidBox uses `1` for Sunday and `7` for Saturday, and rejects `0` as a weekday. If both day of month and weekday are restricted, both must match. For example, `0 9 15 * MON` runs at 09:00 on Mondays that fall on the 15th. This dialect also applies to schedules already saved in FluidBox.
+- The scheduler skips local times that disappear when clocks move forward. When clocks move back, both occurrences of a matching local time are eligible. Each UTC fire time has its own deterministic claim, and the missed-run and concurrency policies still apply.
 - `missed_run_policy`: `skip` (default) records one skip row for a gap (server down, subscription disabled); `catch_up` fires exactly **one** make-up run — never one per missed tick.
 - `concurrency_policy` is enforced for ALL invocation paths, not just the scheduler.
 - `POST /v1/triggers/{id}/disable` / `/enable` pause and resume; a disabled schedule does not advance, and re-enabling goes through the missed-run policy.

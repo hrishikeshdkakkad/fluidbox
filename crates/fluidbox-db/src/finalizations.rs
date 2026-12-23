@@ -2,6 +2,7 @@
 
 use crate::scope::{scoped_tx, TenantScope};
 use chrono::{DateTime, Utc};
+use fluidbox_core::event::{Actor, EventBody, EventEnvelope, Redactor};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -61,6 +62,34 @@ pub async fn begin_finalization(
     want_quiesce: bool,
     quiesce_deadline_secs: i64,
 ) -> sqlx::Result<BeginFinalization> {
+    static REDACTOR: std::sync::LazyLock<Redactor> = std::sync::LazyLock::new(Redactor::default);
+    begin_finalization_with_redactor(
+        pool,
+        scope,
+        session,
+        outcome,
+        summary,
+        reason,
+        want_quiesce,
+        quiesce_deadline_secs,
+        &REDACTOR,
+    )
+    .await
+}
+
+/// Persist any associated audit events under the same lock as the winning intent.
+#[allow(clippy::too_many_arguments)]
+pub async fn begin_finalization_with_redactor(
+    pool: &PgPool,
+    scope: TenantScope,
+    session: Uuid,
+    outcome: &str,
+    summary: Option<&str>,
+    reason: Option<&str>,
+    want_quiesce: bool,
+    quiesce_deadline_secs: i64,
+    redactor: &Redactor,
+) -> sqlx::Result<BeginFinalization> {
     use fluidbox_core::state::SessionStatus;
     let mut tx = scoped_tx(pool, scope).await?;
     let locked: Option<(String, Option<Value>)> = sqlx::query_as(
@@ -108,7 +137,32 @@ pub async fn begin_finalization(
             false,
         ),
     };
-    tx.commit().await?;
+    let mut events = Vec::new();
+    if created {
+        crate::approvals::close_pending_approvals_in_tx(
+            &mut tx,
+            scope,
+            session,
+            redactor,
+            &mut events,
+        )
+        .await?;
+        // A late provisioning error must never follow another terminal outcome.
+        if let ("failed", Some(message)) = (outcome, reason) {
+            events.push(redactor.scrub(EventEnvelope::new(
+                session,
+                Actor::System,
+                EventBody::RunError {
+                    message: message.into(),
+                },
+            )));
+        }
+    }
+    let mut seqs = Vec::with_capacity(events.len());
+    for event in &events {
+        seqs.push(crate::events::append_event_in_tx(&mut tx, scope, event).await?);
+    }
+    crate::events::commit_and_mirror_events(tx, scope, &events, &seqs).await?;
     Ok(BeginFinalization::Persisted {
         row,
         created,
@@ -169,19 +223,22 @@ pub async fn claim_finalization(
 /// Release a driver's claim early — for DELIBERATE deferrals (e.g. the
 /// provisioning settle window), so the finalize worker retries at its own
 /// cadence instead of waiting out the stale-claim threshold.
+/// A delayed handoff must never clear a subsequent driver's claim.
 pub async fn release_finalization_claim(
     pool: &PgPool,
     scope: TenantScope,
-    session: Uuid,
+    claim: &FinalizationRow,
 ) -> sqlx::Result<()> {
     let mut tx = scoped_tx(pool, scope).await?;
     sqlx::query(
         "update session_finalizations set claimed_at = null
-         where session_id = $1
+         where session_id = $1 and attempts = $3 and claimed_at = $4
            and exists (select 1 from sessions s where s.id = $1 and s.tenant_id = $2)",
     )
-    .bind(session)
+    .bind(claim.session_id)
     .bind(scope.tenant_id())
+    .bind(claim.attempts)
+    .bind(claim.claimed_at)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -205,4 +262,26 @@ pub async fn delete_finalization(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn assert_late_failure_fenced(pool: &PgPool, scope: TenantScope, id: Uuid) {
+    let late = begin_finalization(
+        pool,
+        scope,
+        id,
+        "failed",
+        None,
+        Some("workspace gone"),
+        true,
+        30,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        late,
+        BeginFinalization::Persisted { created: false, .. }
+    ));
+    let events = crate::events_after(pool, scope, id, 0, 100).await.unwrap();
+    assert!(!events.iter().any(|ev| ev.r#type == "run.error"));
 }

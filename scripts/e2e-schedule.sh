@@ -103,7 +103,8 @@ ok "callback receiver on :$RCV_PORT"
 AGENT="sched-agent-$$"
 post "/agents" "{\"name\":\"$AGENT\",\"policy\":\"default\"}" >/dev/null
 # Every no-model subscription tightens max_wall_clock_secs to 1: the budget
-# sweeper (10s tick) forces terminal within ~15s — cheap and deterministic
+# sweeper starts wind-down on its next tick. Finalization also waits for
+# runner exit and may take another 30s. This keeps the run inexpensive
 # even when a live model key is present.
 TB='{"max_wall_clock_secs": 1}'
 
@@ -127,7 +128,7 @@ CODE=$(post "/triggers" "{\"agent\":\"$AGENT\",\"name\":\"schedA-$$\",
   \"concurrency_policy\":\"skip_if_running\",
   \"schedule\":{\"cron\":\"*/5 * * * * *\",\"timezone\":\"UTC\"},
   \"callback_url\":\"http://127.0.0.1:$RCV_PORT/cb\"}")
-SUBA=$(cat "$B" | j "['subscription']['id']"); SECA=$(cat "$B" | j "['callback_secret']")
+SUBA=$(cat "$B" | j "['subscription']['id']")
 [ "$CODE" = "200" ] && [ -n "$SUBA" ] && ok "SUB A created" || { no "SUB A create → $CODE: $(cat "$B")"; exit 1; }
 [ "$(cat "$B" | j "['subscription']['trigger_kind']")" = "schedule" ] && ok "trigger_kind=schedule" || no "wrong trigger_kind"
 [ -n "$(cat "$B" | j "['schedule']['next_fire_at']")" ] && ok "next_fire_at computed at create" || no "no next_fire_at"
@@ -163,6 +164,12 @@ T="${KEY#sched:}"
 # subscription alive in a shared database mints the same key string.
 DUP_BEFORE=$(pq "select count(*) from trigger_invocations where subscription_id = '$SUBA' and idempotency_key = '$KEY'")
 stop_server
+# A graceful stop can yield a passive wait immediately. Active collection
+# remains protected, so only check runs still awaiting quiescence.
+PARKED=$(pq "select count(*) from session_finalizations f join sessions s on s.id=f.session_id
+  where f.session_id='$SA' and s.status='cancelling' and f.quiesce_deadline>now()
+  and f.claimed_at is not null")
+[ "$PARKED" = "0" ] && ok "no passive cancellation claim parked on shutdown" || no "finalizer retained a passive claim"
 pq "update schedules set next_fire_at = '$T' where subscription_id = '$SUBA' returning id" >/dev/null
 pq "update trigger_subscriptions set enabled = true where id = '$SUBA' returning id" >/dev/null
 start_server || exit 1
@@ -182,8 +189,11 @@ say "OVERLAP skip_if_running — SUB B (daily cron; fired on demand via time tra
 CODE=$(post "/triggers" "{\"agent\":\"$AGENT\",\"name\":\"schedB-$$\",
   \"task_template\":\"sweep {{fire_time}}\",\"budgets\":$TB,
   \"concurrency_policy\":\"skip_if_running\",
+  \"callback_url\":\"http://127.0.0.1:$RCV_PORT/cb\",
   \"schedule\":{\"cron\":\"0 0 3 * * *\",\"timezone\":\"UTC\"}}")
 SUBB=$(cat "$B" | j "['subscription']['id']")
+SECB=$(cat "$B" | j "['callback_secret']")
+[ -n "$SECB" ] && [ "$SECB" != "None" ] || { no "missing SUB B signing secret"; exit 1; }
 [ "$CODE" = "200" ] && ok "SUB B created" || no "SUB B → $CODE: $(cat "$B")"
 rewind "$SUBB" "now()"
 wait_trig "$SUBB" "len(d['sessions']) >= 1" 15 1 && ok "manual-fire seam works (1 run)" || no "SUB B did not fire"
@@ -277,9 +287,11 @@ CODE=$(tpost "$TOKG" "/triggers/$SUBG/invoke" '{}' "Idempotency-Key: g2")
 set_status "$SG1" "failed"
 
 say "PUBLISH — a schedule-fired run's terminal result arrives signed (Phase 2 reused)"
+# A was disabled to check replay. Its authority to send an asynchronous
+# callback has been revoked. B stays enabled until after receipt verification.
 DFILE=""
 for _ in $(seq 1 30); do
-  DFILE=$(grep -l "$SA" "$RCV_DIR"/delivery-*.json 2>/dev/null | head -1)
+  DFILE=$(grep -l "$SB1" "$RCV_DIR"/delivery-*.json 2>/dev/null | head -1)
   [ -n "$DFILE" ] && break
   sleep 2
 done
@@ -288,13 +300,15 @@ if [ -n "$DFILE" ]; then
   TS=$(python3 -c "import json;print(json.load(open('$DFILE'))['headers']['x-fluidbox-timestamp'])")
   SIG=$(python3 -c "import json;print(json.load(open('$DFILE'))['headers']['x-fluidbox-signature'])")
   BODY=$(python3 -c "import json;print(json.load(open('$DFILE'))['body'])")
-  CALC="v1=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECA" | sed 's/^.* //')"
+  CALC="v1=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECB" | sed 's/^.* //')"
   [ "$CALC" = "$SIG" ] && ok "HMAC signature verifies" || no "signature mismatch"
   python3 -c "
 import json
 p = json.loads(json.load(open('$DFILE'))['body'])
+assert p['run']['id'] == '$SB1'
+assert p['run']['status'] == '$FINAL_B'
 assert p['run']['invocation']['kind'] == 'schedule'
-" && ok "payload carries the schedule invocation" || no "payload invocation wrong"
+" && ok "payload matches the scheduled run, outcome and invocation" || no "payload invocation wrong"
 fi
 
 say "LIVE — §12: repository-maintenance agent on a schedule; overlaps skip; result published"

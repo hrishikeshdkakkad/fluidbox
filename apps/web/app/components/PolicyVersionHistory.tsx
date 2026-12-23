@@ -7,7 +7,7 @@
 // version (history is never rewritten). The diff renders two server-supplied
 // exports side by side — presentation of text, never a re-derived verdict.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost, PolicyVersionDetail, PolicyVersionMeta } from "../lib/api";
 
 /** Minimal LCS line diff: ' ' kept · '-' only in a · '+' only in b. */
@@ -74,9 +74,13 @@ export function PolicyVersionHistory({
   const [previous, setPrevious] = useState<PolicyVersionDetail | null>(null);
   const [showDiff, setShowDiff] = useState(true);
   const [busy, setBusy] = useState(false);
+  const viewRequest = useRef(0);
+
+  useEffect(() => () => { viewRequest.current += 1; }, []);
 
   const view = useCallback(
     async (version: number) => {
+      const request = ++viewRequest.current;
       setOpenVersion(version);
       setDetail(null);
       setPrevious(null);
@@ -85,17 +89,18 @@ export function PolicyVersionHistory({
         const current = await apiGet<PolicyVersionDetail>(
           `/policies/${encoded}/versions/${version}`
         );
+        if (request !== viewRequest.current) return;
         setDetail(current);
         // The PRECEDING version comes from the listed history, never from
         // `version - 1`: migration 0026 kept each policy's odometer, so a
         // migrated history can legitimately start at v7 with nothing below it.
         const precedingVersion = versions.find((entry) => entry.version < version)?.version;
         if (precedingVersion != null) {
-          setPrevious(
-            await apiGet<PolicyVersionDetail>(`/policies/${encoded}/versions/${precedingVersion}`)
-          );
+          const prior = await apiGet<PolicyVersionDetail>(`/policies/${encoded}/versions/${precedingVersion}`);
+          if (request === viewRequest.current) setPrevious(prior);
         }
       } catch (reason) {
+        if (request !== viewRequest.current) return;
         onError(`Version ${version} could not be loaded. ${String(reason)}`);
         setOpenVersion(null);
       }
@@ -103,12 +108,14 @@ export function PolicyVersionHistory({
     [name, onError, versions]
   );
 
-  // A publish/revert elsewhere on the page invalidates an open view.
-  useEffect(() => {
-    setOpenVersion(null);
-    setDetail(null);
-    setPrevious(null);
-  }, [headVersion]);
+  const toggleView = (version: number) => {
+    if (openVersion === version) {
+      viewRequest.current += 1;
+      setOpenVersion(null);
+    } else {
+      void view(version);
+    }
+  };
 
   const revert = async (version: number) => {
     if (
@@ -156,7 +163,7 @@ export function PolicyVersionHistory({
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => (openVersion === v.version ? setOpenVersion(null) : void view(v.version))}
+                onClick={() => toggleView(v.version)}
               >
                 {openVersion === v.version ? "Close" : "View"}
               </button>

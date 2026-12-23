@@ -2,6 +2,8 @@
 // proxy injects the admin token server-side; in sso mode it forwards the
 // browser's session cookie. Either way the browser never holds a credential.
 
+import { broadcastComposerLogout, clearDepartingComposerDrafts } from "./session-draft";
+
 const BASE = "/api/fluidbox";
 
 export type ApiErrorKind = "notFound" | "denied" | "unreachable" | "error";
@@ -50,7 +52,17 @@ export class ApiError extends Error {
 /** The text to show a person: the server's own words rather than the
  *  status-prefixed `message`, and never "[object Object]". */
 export function errorDetail(error: unknown): string {
-  if (error instanceof ApiError) return error.detail;
+  if (error instanceof ApiError) {
+    try {
+      const body: unknown = JSON.parse(error.detail);
+      if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
+        return body.error;
+      }
+    } catch {
+      // Some failures, including connection errors, only have a text detail.
+    }
+    return error.detail;
+  }
   if (error instanceof Error) return error.message;
   return String(error);
 }
@@ -89,9 +101,11 @@ const CSRF_HEADERS = { "x-fluidbox-csrf": "1" } as const;
 function redirectOnUnauthorized(res: Response): void {
   if (res.status !== 401 || !ssoMode() || typeof window === "undefined") return;
   if (window.location.pathname !== "/login") {
+    invalidateApiCache();
+    clearDepartingComposerDrafts();
     const here = window.location.pathname + window.location.search;
     const next = here === "/app" ? "" : `?next=${encodeURIComponent(here)}`;
-    window.location.href = `/login${next}`;
+    window.location.replace(new URL(`/login${next}`, window.location.origin).href);
   }
 }
 
@@ -124,11 +138,27 @@ export function invalidateApiCache(prefix = ""): void {
   }
 }
 
+// Directory and picker callers need the complete list. Explicitly paged
+// callers still receive one page. Handle older servers that ignore offset.
+async function allAgents() {
+  const size = 50;
+  const first = await fetchGet<{ agents: Agent[] }>("/agents?limit=" + size);
+  if (first.agents.length !== size) return first;
+  const rows = new Map(first.agents.map(agent => [agent.id, agent]));
+  for (let offset = size; ; offset += size) {
+    const page = await fetchGet<{ agents: Agent[] }>("/agents?limit=" + size + "&offset=" + offset);
+    const before = rows.size;
+    for (const agent of page.agents) rows.set(agent.id, agent);
+    if (page.agents.length < size || rows.size === before) break;
+  }
+  return { ...first, agents: [...rows.values()] };
+}
+
 export async function apiGet<T = unknown>(path: string): Promise<T> {
   const existing = inflightGets.get(path);
   if (existing) return existing as Promise<T>;
 
-  const request = fetchGet<T>(path);
+  const request = path === "/agents" ? allAgents() as Promise<T> : fetchGet<T>(path);
   const tracked = request.finally(() => {
     // An invalidation may have removed this request and allowed a newer one to
     // occupy the same path. The older completion must not evict the newer read.
@@ -214,6 +244,7 @@ export function streamUrl(sessionId: string): string {
  *  The dashboard renders this; it never derives authority from it. */
 export interface AuthMe {
   operator?: boolean;
+  workos_draft_identity?: { organization_id: string | null; user_id: string };
   /** Stable id of the signed-in user (Phase C): lets the dashboard tell "my
    *  personal connection" from a teammate's. Absent for the operator and in
    *  admin mode — ownership rendering degrades to org/personal without "yours".
@@ -225,11 +256,24 @@ export interface AuthMe {
   auth_kind?: string;
 }
 
+/** Composer restoration validates the cookie independently of cached UI identity. */
+export function readBrowserIdentity(): Promise<AuthMe> {
+  return fetchGet<AuthMe>("/auth/me");
+}
+
 /** sso mode: end the browser session, then return to the login page. The write
  *  carries the CSRF header; the response body is irrelevant. */
 export async function logout(): Promise<void> {
-  await fetch(`${BASE}/auth/logout`, { method: "POST", headers: { ...CSRF_HEADERS } });
-  if (typeof window !== "undefined") window.location.href = "/login";
+  const response = await send("/auth/logout", { method: "POST", headers: CSRF_HEADERS });
+  if (!response.ok && response.status !== 401) {
+    throw new ApiError(response.status, await response.text());
+  }
+  invalidateApiCache();
+  clearDepartingComposerDrafts();
+  if (typeof window !== "undefined") {
+    broadcastComposerLogout();
+    window.location.replace(new URL("/login", window.location.origin).href);
+  }
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -237,6 +281,7 @@ export async function logout(): Promise<void> {
 export interface Session {
   id: string;
   status: string;
+  status_reason?: string | null;
   autonomy: string;
   task: string;
   agent_id: string;
@@ -247,6 +292,9 @@ export interface Session {
   trigger: InvocationEnvelope | null;
   /** The frozen RunSpec (jsonb); only the slices the UI renders are typed. */
   run_spec?: {
+    agent_name?: string;
+    model?: string;
+    reasoning_effort?: string;
     capabilities?: FrozenBundle[];
   } | null;
 }
@@ -281,6 +329,7 @@ export interface Revision {
   rev: number;
   harness: string;
   model: string;
+  reasoning_effort?: string | null;
   runner_image: string;
   system_prompt: string | null;
   policy_id: string;
@@ -317,6 +366,7 @@ export interface ConnectionRequirement {
   connector: ConnectorSelector;
   required_tools: string[];
   binding_mode: BindingMode;
+  organization_connection_id?: string;
 }
 
 /** Mirrors fluidbox-core BundleRef (agent_revisions.capability_bundles). */
@@ -670,6 +720,8 @@ export interface AddServerCompletion {
 
 /** One model offered for a harness (GET /harnesses). */
 export interface HarnessModel {
+  effort_levels?: string[];
+  default_effort?: string | null;
   id: string;
   display_name: string;
   hint: string;
@@ -678,6 +730,8 @@ export interface HarnessModel {
 /** GET /harnesses entry — the supported harness + model catalog (server is
  *  the single source of truth; the frontend no longer hardcodes models). */
 export interface HarnessInfo {
+  model_source?: "provider" | "configured" | "fallback" | "unavailable";
+  search_only?: boolean;
   id: string;
   display_name: string;
   hint: string;
@@ -817,6 +871,7 @@ export interface Approval {
   summary: string;
   risk: string | null;
   scope: string;
+  scope_key?: string;
   status: string;
   requested_at: string;
   expires_at: string;

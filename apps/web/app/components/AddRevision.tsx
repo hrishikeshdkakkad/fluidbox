@@ -7,6 +7,7 @@ import {
   apiPost,
   BundleRef,
   ConnectionRequirement,
+  errorDetail,
   NetworkGrantMode,
   NetworkRequest,
   PolicyContent,
@@ -16,11 +17,13 @@ import {
 import { BundlePicker } from "./BundlePicker";
 import { RequirementsEditor } from "./RequirementsEditor";
 import { HarnessPicker } from "./HarnessPicker";
-import { useHarnesses, modelsFor, defaultModelFor } from "../lib/harnesses";
+import { EffortPicker } from "./RuntimePicker";
+import { useModelCatalog, modelsFor, defaultModelFor } from "../lib/harnesses";
 import { ModalShell } from "./bits";
-import { WorkspacePicker, WorkspaceDraft, specToDraft, draftToInput } from "./WorkspacePicker";
+import { WorkspacePicker, WorkspaceDraft, specToDraft } from "./WorkspacePicker";
 import { NetworkRequestEditor } from "./NetworkRequestEditor";
 import { MODE_LABEL, networkOf, requestForWire } from "../lib/network";
+import { agentRevisionInput } from "../lib/agent-revision-input";
 
 // Appending a revision IS how an agent is edited — the definition is
 // append-only, so a running session keeps the spec it started with. Lifted
@@ -38,9 +41,10 @@ export function AddRevision({
   onClose: () => void;
   onAdded: () => void;
 }) {
-  const { harnesses, loading: harnessesLoading, error: harnessesError, reload: reloadHarnesses } = useHarnesses();
+  const { harnesses, loading: harnessesLoading, error: harnessesError, reload: reloadHarnesses } = useModelCatalog();
   const [harness, setHarness] = useState(current?.harness || "claude-agent-sdk");
   const [model, setModel] = useState(current?.model || "claude-haiku-4-5");
+  const searchOnly = harnesses.find(h => h.id === harness)?.search_only === true;
   const [systemPrompt, setSystemPrompt] = useState(current?.system_prompt || "");
   const [workspace, setWorkspace] = useState<WorkspaceDraft>(specToDraft(current?.default_workspace));
   const [pins, setPins] = useState<BundleRef[]>(current?.capability_bundles ?? []);
@@ -50,47 +54,64 @@ export function AddRevision({
   const [network, setNetwork] = useState<NetworkRequest>(
     current?.network ?? { mode: "offline", targets: [], duration_secs: null }
   );
-  // Spec A: the revision is where an EXISTING agent changes policy. Options
-  // come from the policy summaries; the initial value is the current
-  // revision's attachment, resolved id → name once the list loads.
-  const [policies, setPolicies] = useState<PolicySummary[]>([]);
+  const [policyCatalog, setPolicyCatalog] = useState<
+    { status: "loading" | "error" } | { status: "ready"; policies: PolicySummary[] }
+  >({ status: "loading" });
+  const [policyAttempt, setPolicyAttempt] = useState(0);
   const [policyName, setPolicyName] = useState<string | null>(null);
-  const currentPolicyName =
-    policies.find((p) => p.id === current?.policy_id)?.name ?? null;
+  const policies = policyCatalog.status === "ready" ? policyCatalog.policies : [];
+  const currentPolicyName = policies.find((p) => p.id === current?.policy_id)?.name ?? null;
+  const selectedPolicyMissing = policyName !== null && !policies.some((p) => p.name === policyName);
+  const effectivePolicyName = selectedPolicyMissing ? null : policyName ?? currentPolicyName;
   useEffect(() => {
     let active = true;
-    apiGetCached<{ policies: PolicySummary[] }>("/policies", { maxAgeMs: 30_000 })
-      .then((r) => active && setPolicies(r.policies))
-      .catch(() => {});
+    apiGetCached<{ policies: PolicySummary[] }>("/policies", { maxAgeMs: 30_000, force: policyAttempt > 0 })
+      .then((r) => active && setPolicyCatalog({ status: "ready", policies: r.policies }))
+      .catch(() => active && setPolicyCatalog({ status: "error" }));
     return () => {
       active = false;
     };
-  }, []);
-  const effectivePolicyName = policyName ?? currentPolicyName;
+  }, [policyAttempt]);
+
+  const retryPolicies = () => {
+    setPolicyCatalog({ status: "loading" });
+    setPolicyAttempt((attempt) => attempt + 1);
+  };
+  const policyMessage = policyCatalog.status === "error" ? "Could not load policies."
+    : policyCatalog.status === "loading" ? null
+    : selectedPolicyMissing ? "The selected policy is no longer available."
+    : policies.length === 0 ? "No policies are available."
+    : current?.policy_id && !currentPolicyName ? "The attached policy is missing from the policy list."
+    : null;
   // The governing ceiling shown beside the declaration. /policies summaries
   // carry no content, so the selected policy's detail is fetched for its
   // network.max_mode; a failed read renders "unknown", never a false floor.
-  const [ceiling, setCeiling] = useState<NetworkGrantMode | null>(null);
+  const [policyCeiling, setPolicyCeiling] = useState<{
+    name: string;
+    mode: NetworkGrantMode | null;
+  } | null>(null);
+  const ceiling = policyCeiling?.name === effectivePolicyName ? policyCeiling.mode : null;
   useEffect(() => {
-    // Show "unknown" the instant the policy changes, rather than leaving the
-    // previous policy's ceiling on screen until the new read resolves.
-    setCeiling(null);
-    const name = policyName ?? currentPolicyName;
-    if (!name) return;
+    if (!effectivePolicyName) return;
     let live = true;
-    apiGetCached<{ content: PolicyContent }>(`/policies/${encodeURIComponent(name)}`, {
+    apiGetCached<{ content: PolicyContent }>(`/policies/${encodeURIComponent(effectivePolicyName)}`, {
       maxAgeMs: 30_000,
     })
-      .then((d) => live && setCeiling(networkOf(d.content).max_mode))
-      // A failed read must not assert a ceiling we did not read.
-      .catch(() => live && setCeiling(null));
+      .then((d) => live && setPolicyCeiling({
+        name: effectivePolicyName, mode: networkOf(d.content).max_mode,
+      }))
+      .catch(() => live && setPolicyCeiling({ name: effectivePolicyName, mode: null }));
     return () => {
       live = false;
     };
-  }, [policyName, currentPolicyName]);
+  }, [effectivePolicyName]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState(current?.reasoning_effort ?? "");
+  const selected = modelsFor(harnesses, harness).find(m => m.id === model);
+  const unavailable = !selected || (!!reasoningEffort && !selected.effort_levels?.includes(reasoningEffort));
   const dirty =
+    reasoningEffort !== (current?.reasoning_effort ?? "") ||
     harness !== (current?.harness || "claude-agent-sdk") ||
     model !== (current?.model || "claude-haiku-4-5") ||
     systemPrompt !== (current?.system_prompt || "") ||
@@ -105,41 +126,25 @@ export function AddRevision({
       JSON.stringify(current?.network ?? { mode: "offline", targets: [], duration_secs: null });
 
   const submit = async () => {
+    if (selectedPolicyMissing) return;
     setErr("");
     setBusy(true);
     try {
-      // Inherits image/budgets from the latest revision; the policy is sent
-      // only when the operator changed it here (omitted → inherit).
-      // The workspace is sent explicitly (WYSIWYG): scratch clears a default.
-      // Capability pins are WYSIWYG too: exactly the name@version refs
-      // shown in the picker are attached (§17 #7 — nothing floats, and an
-      // existing pin never upgrades unless its version was changed here).
-      // Requirements are WYSIWYG as well (sent explicitly, incl. [] to clear).
-      // The network declaration is WYSIWYG too (sent unconditionally); a run
-      // narrows it to the policy ceiling server-side — the browser never judges.
-      await apiPost(`/agents/${agentId}/revisions`, {
+      await apiPost(`/agents/${agentId}/revisions`, agentRevisionInput({
+        baseRev: current?.rev ?? 0,
         harness,
-        model,
-        system_prompt: systemPrompt.trim() || null,
-        ...(policyName !== null && policyName !== currentPolicyName
-          ? { policy: policyName }
-          : {}),
-        default_workspace: draftToInput(workspace),
-        capability_bundles: pins.map((p) => `${p.name}@${p.version}`),
-        connection_requirements: requirements,
-        // Defense in depth: only send a declaration we actually have. With no
-        // `current` revision (still loading / failed load) `network` is the
-        // offline default, and sending it would OVERWRITE the agent's real
-        // declaration — the server inherits only when the field is ABSENT.
-        // `requestForWire` decides what the mode is allowed to carry: core
-        // REFUSES public+targets, and ACCEPTS offline+targets — which would
-        // store authority the editor stopped showing the moment the mode left
-        // `approved`.
-        ...(current ? { network: requestForWire(network) } : {}),
-      });
+        model, reasoningEffort,
+        systemPrompt: searchOnly ? "" : systemPrompt,
+        baseSystemPrompt: current?.system_prompt ?? "",
+        policy: policyName !== null && policyName !== currentPolicyName ? policyName : undefined,
+        workspace,
+        pins,
+        requirements,
+        network: current ? network : undefined,
+      }));
       onAdded();
     } catch (e) {
-      setErr(String(e));
+      setErr(errorDetail(e));
       setBusy(false);
     }
   };
@@ -166,6 +171,7 @@ export function AddRevision({
             value={harness}
             onChange={(h) => {
               setHarness(h);
+              setReasoningEffort("");
               setModel(defaultModelFor(harnesses, h)); // never carry a cross-harness model
             }}
           />
@@ -173,7 +179,8 @@ export function AddRevision({
       </div>
       <label className="field">
         <span className="lab">Model</span>
-        <select className="inp" value={model} onChange={(e) => setModel(e.target.value)}>
+        <select className="inp" value={model} onChange={(e) => { setModel(e.target.value); setReasoningEffort(""); }}>
+          {!selected && <option disabled value={model}>{model} (unavailable)</option>}
           {modelsFor(harnesses, harness).map((m) => (
             <option key={m.id} value={m.id}>
               {m.display_name}
@@ -181,7 +188,8 @@ export function AddRevision({
           ))}
         </select>
       </label>
-      <label className="field">
+      <EffortPicker harnesses={harnesses} harness={harness} model={model} value={reasoningEffort} onChange={setReasoningEffort} disabled={busy} />
+      {searchOnly ? <p className="note">This revision sends the task to Perplexity and clears system instructions. Use a scratch workspace without tools and a policy that permits WebSearch, such as web-search.</p> : <label className="field">
         <span className="lab">System prompt (optional)</span>
         <textarea
           className="inp"
@@ -189,27 +197,41 @@ export function AddRevision({
           value={systemPrompt}
           onChange={(e) => setSystemPrompt(e.target.value)}
         />
-      </label>
-      <label className="field">
-        <span className="lab">Policy</span>
-        <select
-          className="inp"
-          value={effectivePolicyName ?? ""}
-          onChange={(e) => setPolicyName(e.target.value)}
-          disabled={policies.length === 0}
-        >
-          {policies.length === 0 && <option value="">Loading policies…</option>}
-          {policies.map((p) => (
-            <option key={p.id} value={p.name}>
-              {p.name} · v{p.version}
-              {p.id === current?.policy_id ? " (current)" : ""}
-            </option>
-          ))}
-        </select>
+      </label>}
+      <div className="field">
+        <label className="field">
+          <span className="lab">Policy</span>
+          <select
+            className="inp"
+            value={policyName ?? currentPolicyName ?? ""}
+            onChange={(e) => setPolicyName(e.target.value && e.target.value !== currentPolicyName ? e.target.value : null)}
+            disabled={policies.length === 0}
+          >
+            {!currentPolicyName && (
+              <option value="">{policyCatalog.status === "loading" ? "Loading policies…" : "Keep attached policy"}</option>
+            )}
+            {selectedPolicyMissing && <option value={policyName ?? ""} disabled>{policyName} (unavailable)</option>}
+            {policies.map((p) => (
+              <option key={p.id} value={p.name}>
+                {p.name} · v{p.version}
+                {p.id === current?.policy_id ? " (current)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {policyMessage && (
+          <div className="catalog-state">
+            <span role="status">{policyMessage}</span>
+            <button className="btn sm" type="button" onClick={retryPolicies}>Retry policies</button>
+          </div>
+        )}
+        {selectedPolicyMissing && (
+          <button className="btn sm" type="button" onClick={() => setPolicyName(null)}>Keep attached policy</button>
+        )}
         <span className="helper">
           Governs every run of this revision. <Link href="/app/governance">Author policies in Governance.</Link>
         </span>
-      </label>
+      </div>
       <WorkspacePicker draft={workspace} onChange={setWorkspace} />
       <BundlePicker pins={pins} onChange={setPins} />
       <RequirementsEditor value={requirements} onChange={setRequirements} />
@@ -220,10 +242,10 @@ export function AddRevision({
         {ceiling ? null : " — could not read the policy; a run will still enforce it."}
       </p>
       <NetworkRequestEditor value={network} onChange={setNetwork} />
-      {err && <div className="err">{err}</div>}
+      {err && <div role="alert" className="err">{err}</div>}
       <div className="spread" style={{ marginTop: 14 }}>
         <span className="helper">Inherits image · budgets.</span>
-        <button className="btn primary" onClick={submit} disabled={busy || harnessesLoading || !!harnessesError}>
+        <button className="btn primary" onClick={submit} disabled={busy || unavailable || harnessesLoading || !!harnessesError || selectedPolicyMissing}>
           {busy ? "Appending…" : "Append revision"}
         </button>
       </div>

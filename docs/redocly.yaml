@@ -17,6 +17,9 @@ apis:
     root: ./api/openapi.yaml
 
 rules:
+  # /recipes/instances/{id} and /recipes/{slug}/versions overlap by pattern.
+  # The router matches the literal first and `instances` is a reserved slug.
+  no-ambiguous-paths: warn
   # Every operation should say what a caller gets back.
   operation-2xx-response: warn
   operation-4xx-response: warn
@@ -24,7 +27,6 @@ rules:
   # mismatched path parameter produces a reference page that lies.
   no-unresolved-refs: error
   path-parameters-defined: error
-  no-ambiguous-paths: error
   operation-operationId-unique: error
   operation-operationId: error
   # operationIds are camelCase across the description; keep it that way so

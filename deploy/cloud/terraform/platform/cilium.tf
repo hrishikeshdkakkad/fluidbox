@@ -76,7 +76,7 @@ resource "helm_release" "cilium" {
       # on the node — so the selector is `ens+`.
       egressMasqueradeInterfaces = "ens+"
       kubeProxyReplacement       = "false"
-      l7Proxy              = true
+      l7Proxy                    = true
 
       # kube-system's own view of the API server; agents resolve it via the
       # in-cluster Service since kube-proxy remains.

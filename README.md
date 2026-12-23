@@ -23,7 +23,22 @@ https://github.com/user-attachments/assets/579df2f1-9c55-4946-988b-952d15feb35d
 
 fluidbox sits between an external event and an AI agent. Register a versioned agent once, then borrow it from a pull request, a cron schedule, a scoped API call, a webhook, or a manual run — every invocation becomes the same governed run: configuration frozen at start, workspace isolated in a fresh sandbox, tool actions routed through the server-side policy gate, and the outcome recorded and delivered.
 
-The control plane is written in Rust. It runs the Claude Agent SDK and Codex behind one runner contract, executes on Docker or Kubernetes, and keeps every upstream credential — model keys, git credentials, MCP secrets — out of the sandbox.
+The control plane is written in Rust. It runs the Claude Agent SDK, Codex, fx and Pi behind one runner contract, executes on Docker or Kubernetes, and keeps every upstream credential — model keys, git credentials, MCP secrets — out of the sandbox.
+
+```mermaid
+flowchart LR
+    S["Dashboard · CLI · API<br/>schedule · GitHub event"] --> CP
+    subgraph CP["Control plane (Rust)"]
+        F["Freeze the RunSpec"] --> G["Permission gate<br/>budget · policy · approval"]
+        L["Model facade<br/>and tool broker"]
+        R["Ledger · diff · cost"]
+    end
+    CP -->|"workspace copy +<br/>session tokens"| SB["Disposable sandbox<br/>agent runtime"]
+    SB -->|every tool call| G
+    SB -->|model and brokered calls| L
+    L -->|real credentials| U["Model providers<br/>MCP servers"]
+    H["You"] -->|approve or deny| G
+```
 
 ## Get started quickly
 
@@ -98,6 +113,8 @@ The stack stays up between runs. `./fluidbox status` shows what is running, `./f
 
 Without a key the quickstart stops in about a second and tells you exactly this. A run costs a few cents on the default model, and the default policy stops any single run at $2.50.
 
+To use OpenAI models as well, set `OPENAI_API_KEY` in `.env` and run `./fluidbox up` again. See [choosing a runtime](./docs/guides/agents.md#choosing-a-runtime).
+
 ### Other ways in
 
 - **No model key yet — `just demo`.** A *simulation*: a recorded agent transcript replayed through the real control plane, policy gate, and sandbox. No model is called, so nothing is being fixed by an agent — but you see the gate allow, deny, and pause for your approval. Needs Rust, Docker, and [just](https://github.com/casey/just); fully isolated, and `just demo-down` removes every trace.
@@ -105,7 +122,7 @@ Without a key the quickstart stops in about a second and tells you exactly this.
 
   ```bash
   export FLUIDBOX_ADMIN_TOKEN=$(openssl rand -hex 32)   # required first; there is no default
-  docker compose -f deploy/docker-compose.eval.yml --profile runners pull
+  docker compose -f deploy/docker-compose.eval.yml pull sandbox-runner
   ANTHROPIC_API_KEY=sk-ant-... docker compose -f deploy/docker-compose.eval.yml up -d
   ```
 
@@ -123,7 +140,7 @@ Use fluidbox when agents need to act on real systems and you need to answer *whe
 
 - Immutable [`RunSpec`](./docs/ARCHITECTURE.md) frozen at creation — agent revision, policy snapshot, capabilities, budgets, trust tier
 - [YAML policies](./docs/guides/policies.md) with human approvals, autonomous fallbacks, and per-tool overrides
-- Budget ceilings enforced before model spend; fork PRs get a read-only trust floor approvals cannot widen
+- Budget ceilings checked before every model call; fork PRs get a read-only trust floor approvals cannot widen
 - Append-only, redacted audit ledger with a live SSE timeline
 
 ### Event sources and delivery
@@ -131,24 +148,45 @@ Use fluidbox when agents need to act on real systems and you need to answer *whe
 - [Triggers and schedules](./docs/guides/triggers.md): subscription-scoped API tokens, cron, idempotent invocation, HMAC-signed result callbacks
 - Native GitHub App events — one stable PR comment and one check per head SHA, updated in place
 - Manual runs from the dashboard or CLI; every entry point converges on one `create_run` path
+- [Recipes](./docs/guides/recipes.md): versioned templates that create the agents, policy and triggers for a common job in one step
 
 ### Sandboxed execution
 
 - Fresh Docker container or Kubernetes Pod per run; the original repository is never the working tree
 - No upstream secret enters a sandbox — model, git, and MCP credentials stay control-plane-side
-- Two harnesses ([Claude Agent SDK](./images/sandbox-runner) and [Codex](./images/codex-runner)) behind one runner contract
+- Five [runtimes](./docs/guides/agents.md#choosing-a-runtime) behind one runner contract: Claude Agent SDK, Codex, fx, Pi, and Perplexity web search
+- Models discovered from your provider, with an optional reasoning effort pinned to each agent revision
 - [MCP capabilities](./docs/guides/capabilities.md): sandbox-local stdio tools and control-plane-brokered remote tools with frozen schemas
 
 ### Hosted multi-user and operations
 
 - Opt-in [hosted posture](./docs/hosted/README.md): per-organization OIDC, RBAC, personal API tokens, PostgreSQL RLS, KMS envelope custody
 - Organization- and user-owned connections, OAuth with PKCE, GitHub App installation flow, connector catalog
-- Prometheus metrics, S3-compatible archives, multi-replica coordination
+- Prometheus metrics, S3-compatible archives, multi-replica coordination, and an optional [run queue](./docs/hosted/run-queue-operations.md) that caps concurrent runs
+- Experimental and off by default: [remote devices](./docs/guides/capabilities.md#remote-devices-experimental), read-only diagnostics on computers you enroll
 - Single-admin mode stays the default; nothing changes until `FLUIDBOX_REQUIRE_SSO` is set
+
+## Security boundaries
+
+- **Credentials stay out of the sandbox** on every provider. It holds only per-run session tokens.
+- **The Docker default is not a network boundary.** It leaves internet access open and can reach your host. Kubernetes with `zeroEgress` and Docker in `Hardened` mode close it.
+- **Tools the sandbox runs itself** (`Bash`, `Edit`, `Read`) pass the gate because the runner sends them there. That holds against a misled model, not against code that ignores the runner. For such code, the sandbox is the control.
+
+[SECURITY.md](./SECURITY.md) explains each point and how to report a problem.
 
 ## Documentation
 
-Start with the [architecture overview](./docs/ARCHITECTURE.md), the [guides](./docs/guides), and the authoritative [plan](./PLAN.md). Release history lives in the [changelog](./CHANGELOG.md) and sequencing in the [roadmap](./ROADMAP.md).
+| To… | Read |
+| --- | --- |
+| Run your first agent | [Getting started](./docs/guides/getting-started.md) |
+| Learn the vocabulary | [Concepts](./docs/guides/concepts.md) |
+| Choose a runtime and model | [Agents & revisions](./docs/guides/agents.md) |
+| Control what agents may do | [The permission gate](./docs/guides/governance.md) · [Policies](./docs/guides/policies.md) · [Approvals](./docs/guides/approvals.md) |
+| Start runs automatically | [Triggers & schedules](./docs/guides/triggers.md) · [Recipes](./docs/guides/recipes.md) |
+| Deploy it | [Docker](./docs/guides/docker.md) · [Kubernetes](./docs/guides/kubernetes.md) · [Hosted, multi-user](./docs/hosted/README.md) |
+| Understand or change the code | [Architecture](./docs/ARCHITECTURE.md) · [Developer guide](./DEVELOPING.md) · [Plan](./PLAN.md) |
+
+Release history lives in the [changelog](./CHANGELOG.md) and what comes next in the [roadmap](./ROADMAP.md).
 
 fluidbox is pre-1.0: usable, moving quickly, and expecting breaking changes. Read [SECURITY.md](./SECURITY.md) and the hosted [threat model](./docs/hosted/threat-model.md) before operating it outside a local environment.
 

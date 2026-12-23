@@ -9,6 +9,8 @@
 //! each call is decided exactly once, always server-side. A runner that
 //! skips its callback changes nothing: the broker gates regardless.
 
+pub mod perplexity;
+
 use crate::auth::SessionAuth;
 use crate::error::{ApiError, ApiResult};
 use crate::ledger;
@@ -324,7 +326,7 @@ async fn gate_tool_call(
             "auto_allowed" | "approved_once" | "approved_session" => {
                 return Ok(GateDecision::allow());
             }
-            "auto_denied" | "denied" | "expired" => {
+            "auto_denied" | "denied" | "expired" | "cancelled" => {
                 return Ok(GateDecision::deny("not approved"));
             }
             // 'intent' (a crash between registration and verdict) or
@@ -596,7 +598,7 @@ async fn gate_tool_call(
             // Promote the registered intent into the human approval
             // lifecycle. None = a concurrent handler already promoted (or a
             // verdict landed) — re-read and act on the current status.
-            let promoted = fluidbox_db::promote_intent_to_pending(
+            let promoted = fluidbox_db::promote_intent_to_pending_with_event(
                 &state.pool,
                 scope,
                 intent.id,
@@ -604,6 +606,7 @@ async fn gate_tool_call(
                 scope_str,
                 scope_key,
                 *ttl_secs as i64,
+                Some(&state.redactor),
             )
             .await?;
             let newly_pending = promoted.is_some();
@@ -620,21 +623,6 @@ async fn gate_tool_call(
             }
 
             if newly_pending {
-                ledger::record(
-                    state,
-                    scope,
-                    session.id,
-                    Actor::System,
-                    EventBody::ApprovalRequested {
-                        approval_id: approval.id,
-                        tool_call_id: tool_call_id.to_string(),
-                        tool: tool.to_string(),
-                        summary: approval.summary.clone(),
-                        risk: risk.clone(),
-                        expires_at: approval.expires_at,
-                    },
-                )
-                .await;
                 fluidbox_db::transition_session(
                     &state.pool,
                     scope,
@@ -676,26 +664,8 @@ async fn adopt_terminal_or_deny(
     Ok(decision_from_status(&row.status))
 }
 
-/// The canonical ledger pair ONE approval decision produces (Phase E, #33; Gap
-/// 13, plan E12): `approval.decided` then `tool.decision`, in that order — the
-/// same order and the same shapes the waiter used to emit, so timelines and the
-/// governance e2e are unchanged.
-///
-/// **Who calls this is the whole fix.** These events are built by the site that is
-/// ABOUT to run the decision compare-and-set — `api.rs::decide_approval` (human),
-/// the waiter's expiry/timeout CAS, and the approval-expiry worker — and are
-/// handed to the DB so they commit INSIDE that CAS's transaction. A loser of the
-/// CAS writes nothing. Before this, every awakened waiter emitted its own copy, so
-/// two handlers re-attached to one pending row double-ledgered even in a single
-/// process (design :1058-1066).
-///
-/// `source` is unconditionally `"human"` and `original_verdict` unconditionally
-/// `None` because this pair only exists on the human-approval path, and that path
-/// is reachable ONLY when the policy's EFFECTIVE verdict is `RequireApproval` —
-/// which `Policy::evaluate` guarantees implies `autonomy_rewritten == false` (an
-/// autonomous run rewrites RequireApproval to its fallback INSIDE evaluate and
-/// never reaches an approval row). The autonomy-rewrite ledger shape belongs to
-/// the deterministic gate paths, which still emit it via `emit_decision`.
+/// The canonical human decision ledger pair. The decision CAS commits both
+/// events only for the winner. System resolutions build their own attribution.
 pub(crate) fn approval_decision_events(
     state: &AppState,
     session_id: uuid::Uuid,
@@ -737,12 +707,7 @@ pub(crate) fn approval_decision_events(
 /// Notify only wakes us early), then return the decision. Shared by the promoter
 /// and any handler that adopts a pending row.
 ///
-/// **Waiters emit NOTHING** (Phase E, #33): both `approval.decided` and
-/// `tool.decision` are now written by the decision CAS itself (see
-/// [`approval_decision_events`]), so N re-attached waiters produce N returns and
-/// exactly ONE pair of ledger rows. The only ledger write left on this path is the
-/// post-wait terminality deny below, which is itself single-winner via
-/// `claim_terminal_deny_emission`.
+/// The waiter and the sweep both use the same conditional expiry transaction.
 async fn await_pending_decision(
     state: &AppState,
     scope: TenantScope,
@@ -761,37 +726,12 @@ async fn await_pending_decision(
             break cur.status;
         }
         if cur.expires_at <= chrono::Utc::now() {
-            // Timeout → auto-deny (fail-safe), but as a CAS: if a human
-            // decision won the row between our read and here, the CAS
-            // affects nothing — adopt the human's verdict rather than
-            // fabricating a deny that contradicts the durable row. The events
-            // ride INSIDE that CAS's transaction, so a loser ledgers nothing.
-            let events = approval_decision_events(
-                state,
-                session_id,
-                approval.id,
-                tool_call_id,
-                tool,
-                "denied",
-                "timeout",
-            );
-            match fluidbox_db::decide_approval_tx(
-                &state.pool,
-                scope,
-                approval.id,
-                "denied",
-                "timeout",
-                events,
-            )
-            .await?
-            {
-                Some(_) => break "denied".to_string(),
-                None => {
-                    let row = fluidbox_db::get_approval(&state.pool, scope, approval.id)
-                        .await?
-                        .ok_or(ApiError::NotFound)?;
-                    break row.status;
-                }
+            let expired =
+                fluidbox_db::expire_approval_tx(&state.pool, scope, approval.id, &state.redactor)
+                    .await?;
+            if let Some(row) = expired {
+                state.approvals.wake(approval.id).await;
+                break row.status;
             }
         }
         let until_expiry = (cur.expires_at - chrono::Utc::now())
@@ -804,6 +744,9 @@ async fn await_pending_decision(
         }
     };
     state.approvals.forget(approval.id).await;
+    if final_status == "cancelled" {
+        return Ok(GateDecision::terminal_deny());
+    }
 
     let allowed = final_status == "approved_once" || final_status == "approved_session";
     // E12 slice (Task 4, plan): the session may have terminalized DURING a
@@ -1160,6 +1103,7 @@ const MAX_EXECUTION_ATTEMPTS: i32 = 3;
 /// the SAME execution-claim machinery; this is the only per-path difference — the
 /// actual send + its ledger identity.
 enum BrokerDispatch<'a> {
+    Perplexity,
     Binding {
         // Boxed (large rows; this transient descriptor lives one request).
         conn: Box<fluidbox_db::IntegrationConnectionRow>,
@@ -1185,6 +1129,9 @@ impl BrokerDispatch<'_> {
         input: &Value,
     ) -> crate::broker::DispatchOutcome {
         match self {
+            BrokerDispatch::Perplexity => {
+                perplexity::dispatch(state, scope, session_id, input).await
+            }
             BrokerDispatch::Binding {
                 conn,
                 surface,
@@ -1207,6 +1154,7 @@ impl BrokerDispatch<'_> {
     /// The `tool.brokered` ledger server label (binding slot vs legacy server).
     fn server_label(&self) -> &str {
         match self {
+            BrokerDispatch::Perplexity => "perplexity",
             BrokerDispatch::Binding { surface, .. } => &surface.slot,
             BrokerDispatch::Legacy { server_name, .. } => server_name,
         }
@@ -1215,7 +1163,7 @@ impl BrokerDispatch<'_> {
     fn binding_id(&self) -> Option<uuid::Uuid> {
         match self {
             BrokerDispatch::Binding { surface, .. } => Some(surface.binding_id),
-            BrokerDispatch::Legacy { .. } => None,
+            BrokerDispatch::Legacy { .. } | BrokerDispatch::Perplexity => None,
         }
     }
 }
@@ -1506,7 +1454,7 @@ async fn poll_in_flight(
                         &row.state,
                         row.result_content.as_ref(),
                         row.error_message.as_deref(),
-                    )))
+                    )));
                 }
                 "ambiguous" => return Ok(Json(claim_response("ambiguous", None, None))),
                 _ => {} // still claimed / failed_before_send → keep waiting.
@@ -1798,6 +1746,7 @@ async fn maybe_resume(state: &AppState, scope: TenantScope, session_id: uuid::Uu
 fn decision_from_status(status: &str) -> GateDecision {
     match status {
         "approved_once" | "approved_session" | "auto_allowed" => GateDecision::allow(),
+        "cancelled" => GateDecision::terminal_deny(),
         // pending / intent / auto_denied / denied / expired all fail safe.
         _ => GateDecision::deny("not approved"),
     }
@@ -2062,7 +2011,7 @@ pub async fn result(
             Err(_) => {
                 return Err(ApiError::ServiceUnavailable(
                     "finalization state unavailable; retry".into(),
-                ))
+                ));
             }
         }
     }
@@ -2085,7 +2034,7 @@ pub async fn result(
             Err(_) => {
                 return Err(ApiError::ServiceUnavailable(
                     "session state unavailable; retry".into(),
-                ))
+                ));
             }
         }
     }
@@ -2277,6 +2226,7 @@ mod schema_gate_tests {
             harness: "claude-agent-sdk".into(),
             runner_image: "img".into(),
             model: "m".into(),
+            reasoning_effort: None,
             system_prompt: None,
             task: "t".into(),
             workspace: WorkspaceSpec::Scratch,

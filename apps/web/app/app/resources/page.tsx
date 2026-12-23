@@ -20,11 +20,8 @@ export default function ResourcesPage() {
     <>
       <PageHead
         title="Resources"
-        sub="The agents, MCP servers, and integrations every run draws from."
+        sub="Set up an agent, then connect the tools and repositories it needs."
       />
-      {/* Standalone framing: the page header above already says "resources",
-          so the shared section's own h2/p are hidden here (globals.css
-          .resources-standalone) and only the readiness chip survives. */}
       <div className="resources-standalone">
         <ResourceOverview
           refreshKey={resourceRefresh}

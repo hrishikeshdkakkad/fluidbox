@@ -9,8 +9,13 @@ import {
   bundleRefsLabel,
   PolicySummary,
   Revision,
+  type Session,
   workspaceLabel,
 } from "../../../lib/api";
+import { AgentMark } from "../../../components/AgentMark";
+import { RecentRuns } from "../../../components/RecentRuns";
+import { agentLaunchHref } from "../../../lib/composer-url";
+import { useSmartPolling } from "../../../lib/useSmartPolling";
 import { Breadcrumb } from "../../../components/Breadcrumb";
 import { LoadingRows, short } from "../../../components/bits";
 import { StateError } from "../../../components/state";
@@ -36,6 +41,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
   const [coreError, setCoreError] = useState<unknown>(null);
   const [refreshError, setRefreshError] = useState("");
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
+  const [view, setView] = useState("Overview");
   const [editing, setEditing] = useState(false);
 
   const load = useCallback(async () => {
@@ -63,7 +69,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
   }, [id]);
 
   useEffect(() => {
-    void load();
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
   }, [load]);
 
   // Everything below reads ONE revision. Newest is what runs use today;
@@ -102,12 +109,12 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
   const budgetEntries = Object.entries(shown?.budgets ?? {});
 
   return (
-    <div className="automation-detail">
+    <div className="automation-detail agent-detail">
       <header className="automation-detail-head">
         <div>
           <Breadcrumb leaf={agent.name} />
           <div className="automation-title-line">
-            <span className="automation-kind">Agent</span>
+            <AgentMark name={agent.name} size={36} />
             <h1>{agent.name}</h1>
             {shown && (
               <span className={`badge ${isCurrent ? "ok" : ""}`}>
@@ -116,19 +123,18 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               </span>
             )}
           </div>
-          <p className="automation-intro">
-            {agent.description || "No description."}
-            {" · "}
-            <Link className="link" href="/app/agents">
-              All agents
-            </Link>
-          </p>
+          {agent.description && <p className="automation-intro">{agent.description}</p>}
         </div>
         <div className="automation-actions">
+          {isCurrent && <Link className="btn primary"
+            href={agentLaunchHref(agent.name)}>
+            Run agent
+          </Link>}
+          {isCurrent && <Link className="btn" href={agentLaunchHref(agent.name, true)}>Schedule</Link>}
           <button
-            className="btn sm"
+            className="btn"
             type="button"
-            disabled={!current}
+            disabled={!current || !isCurrent}
             onClick={() => setEditing(true)}
           >
             Edit agent
@@ -144,24 +150,27 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
         <div className="empty">This agent has no revisions yet.</div>
       ) : (
         <>
-          {/* The composer collects an agent under these headings; this page
-              reports it back under the same ones, in the same order. */}
+          <div className="work-tabs" role="group" aria-label="Agent details">
+            {["Overview", "Access", "Runs", "Versions"].map(label =>
+              <button type="button" key={label} aria-pressed={view === label} onClick={() => setView(label)}>
+                {label}{label === "Versions" && <span>{revisions.length}</span>}
+              </button>
+            )}
+          </div>
+          {!isCurrent && <div className="note">Viewing version {shown.rev}. Runs use the current version.{" "}
+            <button type="button" className="btn sm" onClick={() => setSelectedRev(null)}>View current</button>
+          </div>}
+          {view === "Runs" && <AgentRuns agent={agent} />}
+          {view === "Overview" && <>
           <section className="automation-detail-section">
-            <h2>Agent</h2>
+            <h2>Configuration</h2>
             <div className="contract-vars">
-              <Row label="Name" value={agent.name} />
-              <Row label="Description" value={agent.description || "—"} />
-              <Row label="Agent id" value={agent.id} mono />
-              <Row label="Created" value={new Date(agent.created_at).toLocaleString()} />
-            </div>
-          </section>
-
-          <section className="automation-detail-section">
-            <h2>Runtime</h2>
-            <div className="contract-vars">
-              <Row label="Harness" value={shown.harness} mono />
+              <Row label="Runtime" value={shown.harness} />
               <Row label="Model" value={shown.model} mono />
-              <Row label="Runner image" value={shown.runner_image} mono />
+              {shown.reasoning_effort && <Row label="Reasoning effort" value={shown.reasoning_effort} />}
+              <Row label="Policy" value={policyName} />
+              <Row label="Network" value={summarizeRequest(requestOf(shown.network))} />
+              <Row label="Workspace" value={shown.default_workspace ? workspaceLabel(shown.default_workspace) : "Scratch sandbox"} />
             </div>
           </section>
 
@@ -177,7 +186,17 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
           </section>
 
           <section className="automation-detail-section">
-            <h2>What it works on, and with what</h2>
+            <h2>Technical details</h2>
+            <div className="contract-vars">
+              <Row label="Agent ID" value={agent.id} mono />
+              <Row label="Created" value={new Date(agent.created_at).toLocaleString()} />
+              <Row label="Runner image" value={shown.runner_image} mono />
+            </div>
+          </section>
+          </>}
+          {view === "Access" && <>
+          <section className="automation-detail-section">
+            <h2>Workspace and tools</h2>
             <div className="contract-vars">
               <Row
                 label="Workspace"
@@ -188,7 +207,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 }
               />
               <Row
-                label="Capability pins"
+                label="Tool bundles"
                 value={
                   shown.capability_bundles?.length
                     ? bundleRefsLabel(shown.capability_bundles)
@@ -224,7 +243,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 ))}
               </div>
             ) : (
-              <div className="empty">No brokered tools declared.</div>
+              <div className="empty">No external tool connections required.</div>
             )}
           </section>
 
@@ -261,11 +280,11 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
             <p className="helper">A run may only narrow what the agent declares — never widen it.</p>
           </section>
 
-          <section className="automation-detail-section">
-            <h2>Revisions</h2>
+          </>}
+          {view === "Versions" && <section className="automation-detail-section">
+            <h2>Version history</h2>
             <p className="helper">
-              Editing an agent appends a revision; running sessions keep the one they started
-              with. Select one to read exactly what it froze.
+              Edits create a new version for future runs. Select a version to inspect its settings.
             </p>
             <div className="contract-vars">
               {revisions.map((rev, index) => {
@@ -276,7 +295,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                     key={rev.id}
                     className={`row contract-var agent-rev-row${active ? " on" : ""}`}
                     aria-pressed={active}
-                    onClick={() => setSelectedRev(rev.rev)}
+                    onClick={() => { setSelectedRev(rev.rev); setView("Overview"); }}
                   >
                     <span>
                       <b className="mono">v{rev.rev}</b>
@@ -292,7 +311,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 );
               })}
             </div>
-          </section>
+          </section>}
         </>
       )}
 
@@ -321,5 +340,25 @@ function Row({ label, value, mono = false }: { label: string; value: string; mon
       <span>{label}</span>
       <span className={mono ? "faint mono" : "faint"}>{value}</span>
     </div>
+  );
+}
+function AgentRuns({ agent }: { agent: Agent }) {
+  const [runs, setRuns] = useState<Session[] | null>(null);
+  const [offline, setOffline] = useState(false);
+  useSmartPolling(async () => {
+    try {
+      const { sessions } = await apiGet<{ sessions: Session[] }>("/sessions?limit=200");
+      setRuns(sessions.filter(session => session.agent_id === agent.id).slice(0, 10));
+      setOffline(false);
+    } catch { setOffline(true); }
+  }, 5000);
+  return (
+    <>
+      <p className="helper">Up to 10 runs across all versions, from the latest 200 workspace runs.</p>
+      {offline && <p role="status" className="note">Couldn’t refresh runs. Reconnecting…</p>}
+      {!runs && !offline && <LoadingRows />}
+      {runs && (runs.length ? <RecentRuns sessions={runs} agents={[agent]} />
+        : <p className="feed-empty">No recent runs for this agent.</p>)}
+    </>
   );
 }

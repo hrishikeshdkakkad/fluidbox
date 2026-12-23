@@ -194,6 +194,12 @@ async function main() {
       prompt: taskPrompt(env.TASK, env.WORKSPACE),
       options: {
         model: MODEL,
+        // One-shot, network-isolated runs. Skip optional CLI traffic (including
+        // startup probes and telemetry flushes) and local resume transcripts.
+        // The control plane persists the governed event stream and result.
+        env: { ...process.env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+        persistSession: false,
+        ...(env.REASONING_EFFORT ? { effort: env.REASONING_EFFORT } : {}),
         systemPrompt: env.SYSTEM_PROMPT,
         cwd: env.WORKSPACE,
         canUseTool,

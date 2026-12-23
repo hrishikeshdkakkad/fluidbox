@@ -6,7 +6,7 @@
 // contract, and the full lifecycle — run now, pause/resume, upgrade (dry-run
 // diff first), duplicate, delete (consequences stated, soft by design).
 
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiDelete, apiGet, apiPost, Session } from "../../../../lib/api";
@@ -40,6 +40,10 @@ export default function RecipeInstancePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  return <RecipeInstanceContent key={id} id={id} />;
+}
+
+function RecipeInstanceContent({ id }: { id: string }) {
   const router = useRouter();
   const [detail, setDetail] = useState<InstanceDetail | null>(null);
   const [loadErr, setLoadErr] = useState("");
@@ -53,14 +57,10 @@ export default function RecipeInstancePage({
       setDetail(await apiGet<InstanceDetail>(`/recipes/instances/${id}`));
       setLoadErr("");
     } catch (e) {
-      if (!detail) setLoadErr(errText(e));
+      setLoadErr(errText(e));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   useSmartPolling(load, 5000);
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);

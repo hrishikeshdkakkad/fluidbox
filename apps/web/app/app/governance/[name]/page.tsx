@@ -10,7 +10,7 @@
 // forward. A lost draft costs a re-edit — drafts are deliberately not
 // persisted server-side (a second source of truth would be worse).
 
-import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   apiDelete,
@@ -78,7 +78,6 @@ export default function PolicyDetailPage({ params }: { params: Promise<{ name: s
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const previewSeq = useRef(0);
 
   const load = useCallback(async () => {
     setErr("");
@@ -110,22 +109,18 @@ export default function PolicyDetailPage({ params }: { params: Promise<{ name: s
   // The dirty draft's meaning comes from the SERVER: a debounced preview
   // resolves matrix + autonomy for exactly the content that would publish.
   useEffect(() => {
-    if (!dirty || !draft) {
-      setPreview(null);
-      setPreviewError(null);
-      return;
-    }
-    const seq = ++previewSeq.current;
+    if (!dirty || !draft) return;
+    let live = true;
     const forDraft = JSON.stringify(draft);
     const timer = window.setTimeout(() => {
       apiPost<PolicyPreview>("/policies/preview", { content: draft, name })
         .then((resolved) => {
-          if (previewSeq.current !== seq) return;
+          if (!live) return;
           setPreview({ forDraft, data: resolved });
           setPreviewError(null);
         })
         .catch((reason) => {
-          if (previewSeq.current !== seq) return;
+          if (!live) return;
           // Deliberately NOT `setPreview(null)`: a refused draft is a reason to
           // say so, not to throw away the verdicts we already resolved. Keeping
           // the last good preview leaves the matrix one edit behind (marked
@@ -135,11 +130,14 @@ export default function PolicyDetailPage({ params }: { params: Promise<{ name: s
           setPreviewError({ forDraft, message: String(reason).replace(/^Error:\s*/, "") });
         });
     }, 350);
-    return () => window.clearTimeout(timer);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
   }, [dirty, draft, name]);
 
   const fingerprint = useMemo(() => JSON.stringify(draft), [draft]);
-  const draftError = previewError?.forDraft === fingerprint ? previewError.message : "";
+  const draftError = dirty && previewError?.forDraft === fingerprint ? previewError.message : "";
 
   const resolved: Resolved | null = useMemo(() => {
     const clean = detail
@@ -336,6 +334,8 @@ export default function PolicyDetailPage({ params }: { params: Promise<{ name: s
                 disabled={publishing}
                 onClick={() => {
                   setDraft(structuredClone(detail.content));
+                  setPreview(null);
+                  setPreviewError(null);
                   setSummary("");
                   setFormEpoch((n) => n + 1);
                 }}
@@ -443,6 +443,7 @@ export default function PolicyDetailPage({ params }: { params: Promise<{ name: s
           content. Revert publishes an old version forward as a new one.
         </p>
         <PolicyVersionHistory
+          key={`${detail.policy.name}:${detail.policy.version}`}
           name={detail.policy.name}
           versions={detail.versions}
           headVersion={detail.policy.version}

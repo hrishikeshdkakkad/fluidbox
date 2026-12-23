@@ -3,7 +3,9 @@
 import { Suspense, useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronRight, Search as SearchIcon } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Play, Plus, Search as SearchIcon } from "lucide-react";
+import { AgentMark } from "../../components/AgentMark";
+import { agentLaunchHref } from "../../lib/composer-url";
 import { apiGetCached, Agent, Revision } from "../../lib/api";
 import { LoadingRows, PageHead } from "../../components/bits";
 import { requestOf, summarizeRequest } from "../../lib/network";
@@ -44,45 +46,38 @@ function Agents() {
     }
   }, []);
 
-  const loadRevs = useCallback(async (id: string) => {
-    const r = await apiGetCached<{ revisions: Revision[] }>(`/agents/${id}`, { maxAgeMs: 30_000 });
-    setRevs((prev) => ({ ...prev, [id]: r.revisions }));
-  }, []);
-
   useEffect(() => {
     const first = window.setTimeout(() => void load(), 0);
     return () => clearTimeout(first);
   }, [load]);
 
-  // Warm the revisions for every agent so the collapsed row can state what the
+  // Warm the revisions for every agent so the cards can show what the
   // agent DECLARES. `GET /agents` carries only id/name/description, so without
   // this the declaration is invisible until you expand — which is how an agent
   // silently sat offline. O(agents) cached GETs on mount; a failure is
   // deliberately silent because the row renders nothing rather than guessing.
   useEffect(() => {
     let live = true;
-    for (const a of agents) {
-      if (revs[a.id]) continue;
-      void loadRevs(a.id).catch(() => {
-        if (!live) return;
-      });
+    for (const { id } of agents) {
+      apiGetCached<{ revisions: Revision[] }>(`/agents/${id}`, { maxAgeMs: 30_000 })
+        .then(({ revisions }) => {
+          if (live) setRevs((prev) => ({ ...prev, [id]: revisions }));
+        })
+        .catch(() => {}); // Rows can still render without a revision.
     }
     return () => {
       live = false;
     };
-    // `revs` is intentionally absent: including it would re-run on every load
-    // and re-request agents already in flight.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agents, loadRevs]);
+  }, [agents]);
 
   return (
     <>
       <PageHead
         title="Agents"
-        sub="Versioned recipes. Editing appends an immutable revision — running sessions keep their frozen spec. Policies are authored in Governance."
+        sub="Run an agent, schedule a task or open its configuration."
         right={
-          <Link className="btn primary" href="/app?action=new-agent#configuration">
-            New agent
+          <Link className="btn primary" href="/app?action=new-agent">
+            <Plus size={16} />New agent
           </Link>
         }
       />
@@ -100,25 +95,24 @@ function Agents() {
     return (
       <>
         {loadError && <div className="err" style={{ marginBottom: 10 }}>{loadError}</div>}
-        {agents.length > 8 && (
-          <div className="search" style={{ marginBottom: 12 }}>
-            <SearchIcon />
-            <input
-              className="inp"
-              placeholder="Filter agents…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
+        {agents.length > 0 && (
+          <div className="workspace-toolbar">
+            <label className="workspace-search">
+              <SearchIcon size={16} aria-hidden />
+              <input type="search" aria-label="Search agents" placeholder="Search by name or description"
+                value={q} onChange={e => setQ(e.target.value)} />
+            </label>
+            <span>{q ? shown.length + " of " : ""}{agents.length} {agents.length === 1 ? "agent" : "agents"}</span>
           </div>
         )}
-        <div className="panel">
+        <div className={shown.length ? "" : "panel"}>
           {loading ? (
             <LoadingRows />
           ) : loadError && agents.length === 0 ? (
             <div className="launch-empty">
               <div>
                 <h3>Agents are unavailable.</h3>
-                <p>A failed request is not treated as an empty agent library.</p>
+                <p>Check your connection and try again.</p>
               </div>
               <div className="empty-actions">
                 <button
@@ -137,7 +131,7 @@ function Agents() {
             <div className="empty">
               <div>No agents yet.</div>
               <div className="act">
-                <Link className="btn" href="/app?action=new-agent#configuration">
+                <Link className="btn" href="/app?action=new-agent">
                   Create your first agent
                 </Link>
               </div>
@@ -145,50 +139,29 @@ function Agents() {
           ) : shown.length === 0 ? (
             <div className="empty">No agents match “{q}”.</div>
           ) : (
-            <div className="agent-table" role="table" aria-label="Agents">
-              <div className="agent-thead" role="row">
-                <span role="columnheader">agent</span>
-                <span role="columnheader">harness</span>
-                <span role="columnheader">model</span>
-                <span role="columnheader">network</span>
-                <span role="columnheader" className="agent-th-revs">
-                  revisions
-                </span>
-                <span aria-hidden />
-              </div>
-              {shown.map((a) => {
+            <div className="agent-directory">
+              {shown.map(a => {
                 const current = revs[a.id]?.[0];
-                const count = revs[a.id]?.length ?? 0;
+                const tools = (current?.capability_bundles?.length ?? 0) + (current?.connection_requirements?.length ?? 0);
                 return (
-                  // The row opens the agent. It used to expand a strip that
-                  // squashed a whole system prompt down to "prompt set" and
-                  // showed neither the rules, the tools, nor the budgets; the
-                  // detail page reports all of it. A link also retires an
-                  // interactive `role="row"` holding `role="cell"` children,
-                  // which was never a valid table for a screen reader.
-                  <Link key={a.id} href={`/app/agents/${a.id}`} className="agent-tr" role="row">
-                    <span className="agent-td-name" role="cell">
+                  <article className="agent-profile" key={a.id}>
+                    <Link className="agent-profile-link" href={"/app/agents/" + a.id}>
+                      <AgentMark name={a.name} size={38} />
                       <strong>{a.name}</strong>
-                      <small>{a.description || "—"}</small>
-                    </span>
-                    <span className="agent-td-mono" role="cell">
-                      {current?.harness ?? ""}
-                    </span>
-                    <span className="agent-td-mono" role="cell">
-                      {current?.model ?? ""}
-                    </span>
-                    <span role="cell">
-                      {current && (
-                        <span className="run-kind">
-                          {summarizeRequest(requestOf(current.network))}
-                        </span>
-                      )}
-                    </span>
-                    <span className="agent-td-revs" role="cell">
-                      {count > 0 ? `v${current!.rev} · ${count}` : ""}
-                    </span>
-                    <ChevronRight className="agent-chevron" aria-hidden />
-                  </Link>
+                      {current && <span className="version-tag">v{current.rev}</span>}
+                      <ArrowUpRight size={16} />
+                    </Link>
+                    {a.description && <p>{a.description}</p>}
+                    {current ? <dl>
+                      <dt>Model</dt><dd>{current.model}</dd>
+                      <dt>Network</dt><dd>{summarizeRequest(requestOf(current.network))}</dd>
+                      <dt>Tools</dt><dd>{tools ? tools + (tools === 1 ? " bundle or connection" : " bundles or connections") : "None"}</dd>
+                    </dl> : <p>{revs[a.id] ? "No saved version" : "Open the agent for configuration details."}</p>}
+                    <div className="agent-options">
+                      <Link className="btn sm" href={agentLaunchHref(a.name, true)}><CalendarClock size={15} />Schedule</Link>
+                      <Link className="btn sm primary" href={agentLaunchHref(a.name)}><Play size={13} />Run agent</Link>
+                    </div>
+                  </article>
                 );
               })}
             </div>
@@ -198,6 +171,3 @@ function Agents() {
     );
   }
 }
-
-/* ─── Modals (unchanged flows, new chrome) ───────────────────────────── */
-

@@ -209,6 +209,45 @@ pub async fn list_sessions(
     Ok(__rls_out)
 }
 
+/// Search before limiting. Never materialize the frozen run specification or
+/// sandbox handle for the Activity table. The run page keeps the full report.
+pub async fn activity_page(
+    pool: &PgPool,
+    scope: TenantScope,
+    invoked_by: Option<Uuid>,
+    query: &str,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<Vec<Value>> {
+    let mut tx = scoped_tx(pool, scope).await?;
+    let rows = sqlx::query_scalar(
+        "select jsonb_build_object(
+            'id', s.id, 'agent_id', s.agent_id, 'task', s.task, 'status', s.status,
+            'autonomy', s.autonomy, 'created_at', s.created_at, 'trigger', s.trigger,
+            'base_commit', s.base_commit, 'repo_source', s.repo_source,
+            'result_summary', case when length(s.result_summary) > 512
+              then left(s.result_summary, 512) || '…' else s.result_summary end)
+         from sessions s
+         left join agents a on a.id = s.agent_id and a.tenant_id = s.tenant_id
+         left join trigger_subscriptions t on t.id::text = s.trigger->>'subscription_id'
+              and t.tenant_id = s.tenant_id
+         where s.tenant_id = $1 and ($2::uuid is null or s.invoked_by_user_id = $2)
+           and ($3::text = '' or strpos(lower(concat_ws(chr(10),
+             s.id::text, s.task, a.name, t.name, s.trigger->>'actor',
+             coalesce(s.trigger->>'kind','manual'))), lower($3)) > 0)
+         order by s.created_at desc, s.id desc limit $4 offset $5",
+    )
+    .bind(scope.tenant_id())
+    .bind(invoked_by)
+    .bind(query)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
 /// The single status writer. Validates the transition inside a transaction;
 /// returns Ok(None) if the transition is not legal (caller decides whether
 /// that is an error or a benign race).

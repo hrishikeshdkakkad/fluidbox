@@ -68,5 +68,5 @@ fluidbox is pre-1.0; only the latest `main` receives security fixes. There is no
 ## Hardening notes for operators
 
 - Keep `.env` out of version control (already gitignored) and rotate `FLUIDBOX_ADMIN_TOKEN` and `FLUIDBOX_CREDENTIAL_KEY` if a machine is compromised. Rotating `FLUIDBOX_CREDENTIAL_KEY` orphans sealed credentials — reconnect integrations afterwards.
-- The Anthropic key belongs **only** in the LiteLLM container environment, never in the Rust server's.
+- Know which process holds your model keys. With the LiteLLM gateway, only the gateway container has them. With `LLM_UPSTREAM_URL` set to `https://api.anthropic.com` or `https://api.openai.com`, which is what `./fluidbox quickstart` configures for Anthropic, the control plane holds them. `PERPLEXITY_API_KEY` is always held by the control plane. No sandbox receives any of them.
 - Run the dashboard and API behind TLS in any non-local deployment; `FLUIDBOX_PUBLIC_URL` must be HTTPS for OAuth client-ID metadata to be used.

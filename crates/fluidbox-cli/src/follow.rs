@@ -10,15 +10,15 @@
 //! a human is the one moment the developer must act, and making them open a
 //! second terminal to do it is how a first run stalls.
 
+use crate::answers::Answers;
 use crate::client::Client;
 use crate::style;
 use crate::timeline::{is_terminal, PendingApproval, Timeline};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct FollowOpts {
     pub verbose: bool,
@@ -59,6 +59,14 @@ impl Follower {
             pending: None,
             status_since: Instant::now(),
             hinted: false,
+        }
+    }
+
+    /// For the interactive session: the agent's messages in full.
+    pub fn conversation() -> Self {
+        Self {
+            timeline: Timeline::new(false).with_whole_messages(),
+            ..Self::new(false)
         }
     }
 
@@ -155,26 +163,6 @@ pub fn parse_answer(line: &str) -> Option<&'static str> {
     }
 }
 
-fn stdin_lines() -> UnboundedReceiver<String> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match stdin.lock().read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line.trim().to_string()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    rx
-}
-
 fn print_prompt(approval: &PendingApproval, cli: &str, interactive: bool) {
     if interactive {
         print!(
@@ -192,17 +180,33 @@ fn print_prompt(approval: &PendingApproval, cli: &str, interactive: bool) {
     }
 }
 
-async fn recv_line(rx: &mut Option<UnboundedReceiver<String>>) -> Option<String> {
-    match rx {
-        Some(rx) => rx.recv().await,
+async fn next_answer(answers: &mut Option<Answers>) -> Option<String> {
+    match answers {
+        Some(a) => a.next().await,
         None => std::future::pending().await,
     }
 }
 
 /// Follow `id` until it reaches a terminal status; returns that status.
 pub async fn follow(client: &Client, id: &str, opts: &FollowOpts) -> Result<String> {
-    let mut f = Follower::new(opts.verbose);
-    let mut stdin = opts.interactive.then(stdin_lines);
+    follow_from(client, id, opts, &mut Follower::new(opts.verbose)).await
+}
+
+/// [`follow`], continuing from where `f` stopped. Dropping the future is safe:
+/// `f` moves past an event only as it prints it, so following again with the
+/// same `f` repeats nothing and loses nothing.
+pub async fn follow_from(
+    client: &Client,
+    id: &str,
+    opts: &FollowOpts,
+    f: &mut Follower,
+) -> Result<String> {
+    // Open exactly while an approval is waiting on this terminal.
+    let mut answers: Option<Answers> = None;
+    if let Some(approval) = f.pending.clone() {
+        print_prompt(&approval, &client.cli, opts.interactive);
+        answers = opts.interactive.then(Answers::open);
+    }
     let mut failures: u32 = 0;
 
     loop {
@@ -223,12 +227,12 @@ pub async fn follow(client: &Client, id: &str, opts: &FollowOpts) -> Result<Stri
                                         println!("{line}");
                                     }
                                     if let Some(approval) = &step.prompt {
-                                        // Anything typed before the prompt existed
-                                        // must not answer it.
-                                        if let Some(rx) = stdin.as_mut() {
-                                            while rx.try_recv().is_ok() {}
-                                        }
                                         print_prompt(approval, &client.cli, opts.interactive);
+                                        drop(answers.take());
+                                        answers = opts.interactive.then(Answers::open);
+                                    }
+                                    if f.pending.is_none() {
+                                        answers = None;
                                     }
                                     if let Some(status) = step.terminal {
                                         return Ok(status);
@@ -238,8 +242,8 @@ pub async fn follow(client: &Client, id: &str, opts: &FollowOpts) -> Result<Stri
                             // Stream error or clean close: decide below.
                             Some(Err(_)) | None => break,
                         },
-                        line = recv_line(&mut stdin), if f.pending.is_some() => {
-                            let Some(line) = line else { stdin = None; continue };
+                        line = next_answer(&mut answers), if f.pending.is_some() => {
+                            let Some(line) = line else { answers = None; continue };
                             let Some(approval) = f.pending.clone() else { continue };
                             match parse_answer(&line) {
                                 Some(decision) => {

@@ -36,7 +36,7 @@ missing=""
 while read -r n; do
   [ -z "$n" ] && continue
   case "$FIXTURE_AGENTS" in *"'$n'"*) ;; *) missing="$missing $n" ;; esac
-done < <(grep -oE 'create_agent\(&pool, tenant, "[^"]+"' "$ROOT/crates/fluidbox-db/src/lib.rs" 2>/dev/null |
+done < <(grep -oE 'create_agent\(&pool, tenant, "[^"]+"' "$ROOT/crates/fluidbox-db/src/lib.rs" "$ROOT"/crates/fluidbox-db/src/tests/*.rs 2>/dev/null |
   sed -E 's/.*"([^"]+)"$/\1/' | sort -u)
 if [ -n "$missing" ]; then
   echo "✗ DRIFT: these agents are created by fluidbox-db tests but are not in FIXTURE_AGENTS:"

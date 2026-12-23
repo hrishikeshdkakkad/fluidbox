@@ -19,8 +19,8 @@ export const GITHUB_EDIT_BASE = "https://github.com/hrishikeshdkakkad/fluidbox/e
 export const GITHUB_REPO_URL = "https://github.com/hrishikeshdkakkad/fluidbox";
 
 const GROUPS: { name: string; slugs: string[] }[] = [
-  { name: "Start here", slugs: ["getting-started", "concepts"] },
-  { name: "Running agents", slugs: ["agents", "runs", "triggers"] },
+  { name: "Start here", slugs: ["getting-started", "cli", "concepts"] },
+  { name: "Running agents", slugs: ["agents", "runs", "triggers", "recipes"] },
   { name: "Governance", slugs: ["governance", "policies", "approvals", "capabilities"] },
   { name: "Deployment", slugs: ["docker", "kubernetes", "security"] },
   { name: "Extending", slugs: ["runner-contract"] },

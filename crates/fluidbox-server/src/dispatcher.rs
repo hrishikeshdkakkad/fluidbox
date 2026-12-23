@@ -56,6 +56,7 @@ async fn dispatch_loop(state: AppState) {
         match fluidbox_db::system_worker::dispatch_claim(
             &state.pool,
             q.max_concurrent_runs,
+            q.max_wait_secs,
             crate::workers::SWEEP_BATCH,
             crate::orchestrator::replica_id(),
             crate::orchestrator::SESSION_LEASE_TTL_SECS,
@@ -115,10 +116,9 @@ async fn dispatch_loop(state: AppState) {
 /// refused.
 ///
 /// Idempotent is not the same as SINGLE, though, and the expiry arm needs both.
-/// `fail` appends a `RunError` to the ledger and this loop increments the shed
-/// counter BEFORE the finalization intent picks its winner, so an unclaimed
-/// scan — which hands every replica the same rows — would produce one
-/// expiration with N audit events and N counter increments. The rows are
+/// The dispatcher skips over-age work even between sweeps. The shed counter
+/// is incremented before the finalization intent picks its winner, so an
+/// unclaimed scan could count one expiration once per replica. The rows are
 /// therefore CLAIMED (`claim_expired_queued_sessions`, which stamps the
 /// existing driver lease), making this replica the only one that sees them
 /// until the lease lapses.

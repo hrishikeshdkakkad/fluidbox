@@ -25,8 +25,8 @@ const POSTURE: { t: string; b: string }[] = [
     b: "RunSpecs freeze at creation; agents and policies are append-only; the ledger accepts only redacted events by construction, with gapless per-run sequence numbers — a gap is evidence, not noise.",
   },
   {
-    t: "The workload has nowhere to go",
-    b: "Sandboxes run with no network egress — Docker locally, admission-gated deny-all NetworkPolicies on Kubernetes. The control plane's own egress rides one hardened boundary: private/link-local/metadata address classes blocked at every dial site, credential-bearing clients refusing redirects outright.",
+    t: "Kubernetes sandboxes reach only the control plane",
+    b: "On Kubernetes a sandbox reaches only the control plane, behind a deny-all NetworkPolicy verified before any run starts. Wider access is an explicit grant frozen into the run. The Docker default leaves the network open for local development and is not a boundary; hardened mode closes it. The control plane's own egress rides one hardened boundary: private/link-local/metadata address classes blocked at every dial site, credential-bearing clients refusing redirects outright.",
   },
   {
     t: "Multi-user has a database floor",

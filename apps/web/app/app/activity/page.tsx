@@ -1,11 +1,11 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { Agent, apiGet, apiGetCached, Session } from "../../lib/api";
-import { ActivityFilter, filterSessions, groupCounts } from "../../lib/activity";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Search } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Agent, apiGet, apiGetCached, Session, TriggerSubscription } from "../../lib/api";
+import { activityRequest, ActivityFilter, filterSessions, groupCounts } from "../../lib/activity";
 import { ActivityPulse } from "../../components/ActivityPulse";
-import { AutomationPanel } from "../../components/AutomationPanel";
 import { RunTable } from "../../components/RunTable";
 import {
   MintedAutomation,
@@ -25,49 +25,61 @@ const FILTERS: { key: ActivityFilter; label: string }[] = [
   { key: "completed", label: "completed" },
 ];
 
-// The paging window: how deep the board can walk without a second fetch. The
-// list endpoint takes a plain `limit` (no offset), so the board fetches one
-// deep window and pages it client-side — 200 rows of Session metadata is a
-// few tens of KB, cheap against the 2.5s poll it already rides.
+// The API searches the entire visible history before selecting this window.
 const SESSIONS_WINDOW = 200;
 
-// The activity workbench (2026-08-14 navigation-boundary design, board
-// composition 2026-08-16): run history and automations as a real place —
-// what the masthead's `activity` points at and what sessions/* and
-// automations/* breadcrumb back to. Overview keeps the operations summary;
-// the run list is RunTable, which lives only here. This page owns the triage
-// layer — the 24h pulse,
-// filter chips, day grouping, and paging — all pure derivations of the same
-// polled list (lib/activity.ts), never a second source of truth. The pulse,
-// filters, table, and pager fuse into ONE instrument card (.activity-board):
-// the strip reads like a seismograph directly above the log it summarizes.
 export default function ActivityPage() {
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (window.location.hash === "#automations-heading") router.replace("/app/automations");
+  }, [router]);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [applied, setApplied] = useState("");
+  const currentRequest = useRef(0);
+  const snapshot = useRef<{ key: string; version: string } | null>(null);
+  const key = activityRequest(query, offset, SESSIONS_WINDOW);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [automations, setAutomations] = useState<ReadonlyMap<string, string>>(new Map());
   const [agentNames, setAgentNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSize>(PAGE_SIZES[0]);
   const [composerMode, setComposerMode] = useState<RunMode | null>(null);
   const [minted, setMinted] = useState<MintedAutomation | null>(null);
-  const [automationRefresh, setAutomationRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [hasSnapshot, setHasSnapshot] = useState(false);
   const [offline, setOffline] = useState(false);
 
   const load = useCallback(async () => {
+    const request = ++currentRequest.current;
     try {
-      const response = await apiGet<{ sessions: Session[] }>(
-        `/sessions?limit=${SESSIONS_WINDOW}`
-      );
-      setSessions(response.sessions);
+      const version = snapshot.current?.key === key ? snapshot.current.version : undefined;
+      const response = await apiGet<{
+        sessions?: Session[]; has_more: boolean; version: string; unchanged?: boolean;
+      }>(key + (version ? "&known_version=" + encodeURIComponent(version) : ""));
+      if (request !== currentRequest.current) return;
+      if (!response.unchanged && response.sessions) {
+        setSessions(response.sessions);
+        setHasMore(response.has_more);
+        snapshot.current = {key, version: response.version};
+      }
+      setApplied(key);
       setHasSnapshot(true);
       setOffline(false);
     } catch {
       // Keep the last good snapshot, but never present a failed first read as
       // real zero activity.
-      setOffline(true);
+      if (request === currentRequest.current) setOffline(true);
     } finally {
-      setLoading(false);
+      if (request === currentRequest.current) setLoading(false);
+    }
+    try {
+      const { subscriptions } = await apiGetCached<{subscriptions: TriggerSubscription[]}>("/triggers", { maxAgeMs: 15000 });
+      setAutomations(new Map(subscriptions.map(item => [item.id, item.name])));
+    } catch {
+      // The invocation envelope remains usable without subscription visibility.
     }
     try {
       // Names are chrome, not truth: a failed read just leaves ids meta-less.
@@ -78,9 +90,23 @@ export default function ActivityPage() {
     } catch {
       // Rows fall back to trigger/workspace/id — never block the timeline.
     }
+  }, [key]);
+
+  const invalidateRequest = useCallback(() => {
+    currentRequest.current++;
   }, []);
 
-  useSmartPolling(load, 2500);
+  useEffect(() => {
+    // Invalidate older requests immediately. Debounce typing, but load a
+    // selected window on the next tick. The first read shares the poll.
+    const timer = setTimeout(() => void load(), query.trim() ? 200 : 0);
+    return () => {
+      clearTimeout(timer);
+      invalidateRequest();
+    };
+  }, [load, query, invalidateRequest]);
+  useSmartPolling(load, 2500, hasSnapshot && key === applied && !offline);
+  useSmartPolling(load, 5000, offline);
 
   // Overview's metrics link here with a filter already chosen; seeding the
   // chip from the URL is what makes that hand-off land where it promised.
@@ -91,6 +117,11 @@ export default function ActivityPage() {
 
   const counts = useMemo(() => groupCounts(sessions), [sessions]);
   const visible = useMemo(() => filterSessions(sessions, filter), [sessions, filter]);
+  const searching = key !== applied;
+  function selectWindow(next: number) {
+    setOffset(next);
+    setPage(1);
+  }
   // The poll can shrink the list under the operator (runs age out of the
   // window, a filter empties): clamp instead of storing a page that no
   // longer exists, so the board never renders a blank page of nothing.
@@ -108,35 +139,46 @@ export default function ActivityPage() {
         <QueryState onFilter={applyQueryFilter} onCompose={setComposerMode} />
       </Suspense>
       <PageHead
-        title="Activity"
-        sub="Manual and automated runs share one timeline."
+        title="Runs"
+        sub="Search all runs, review decisions and open results."
         right={
           <>
-            {/* Stacked widths bury the automations half below the fold — the
-                jump link announces it exists. Hidden when the split layout
-                puts the rail on screen anyway. */}
-            <a className="btn ghost automations-jump" href="#automations-heading">
-              Automations ↓
-            </a>
             <button className="btn primary" type="button" onClick={() => setComposerMode("once")}>
-              New Run
+              New run
             </button>
           </>
         }
       />
 
-      <div className="activity-workbench">
+      {offline && hasSnapshot && <p className="note" role="status">Showing the last available runs. Reconnecting…</p>}
+      <div className="workspace-toolbar">
+        <label className="workspace-search">
+          <Search size={16} aria-hidden />
+          <input type="search" aria-label="Search runs" placeholder="Search tasks, agents or run IDs"
+            value={query} onChange={e => { setQuery(e.target.value); selectWindow(0); }} />
+        </label>
+        <span role="status">{searching ? (offline ? "Search unavailable" : "Loading runs…") :
+          `${visible.length} of ${sessions.length} runs in this window`}</span>
+      </div>
+      {(offset > 0 || hasMore) && (
+        <nav aria-label="Run history windows" className="workspace-toolbar">
+          <button className="btn sm" type="button" disabled={!offset}
+            onClick={() => selectWindow(Math.max(0, offset - SESSIONS_WINDOW))}>Newer runs</button>
+          <span>Matches {sessions.length ? offset + 1 : 0}–{offset + sessions.length}</span>
+          <button className="btn sm" type="button" disabled={searching || !hasMore}
+            onClick={() => selectWindow(offset + SESSIONS_WINDOW)}>Older runs</button>
+        </nav>
+      )}
       <section className="operate-view activity-board" aria-labelledby="activity-runs-heading">
         <div className="section-heading board-head">
           <div>
-            <span className="section-kicker">Every invocation</span>
             <h2 id="activity-runs-heading">Run history</h2>
           </div>
           {sessions.length > 0 && (
             <div className="run-filters" role="group" aria-label="Filter runs by status">
               {FILTERS.map(({ key, label }) => {
                 const count = chipCount(key);
-                if (key !== "all" && count === 0) return null;
+                if (key !== "all" && filter !== key && count === 0) return null;
                 return (
                   <button
                     key={key}
@@ -156,11 +198,11 @@ export default function ActivityPage() {
             </div>
           )}
         </div>
-        {sessions.length > 0 && <ActivityPulse sessions={sessions} />}
+        {sessions.length > 0 && <details className="run-volume"><summary>Hourly activity · this window, last 24 hours</summary><ActivityPulse sessions={sessions} /></details>}
         <div className="run-list">
-          {loading ? (
+          {loading || (searching && !offline) ? (
             <LoadingRows />
-          ) : offline && !hasSnapshot ? (
+          ) : offline && (!hasSnapshot || searching) ? (
             <div className="launch-empty">
               <div>
                 <h3>Control plane unavailable.</h3>
@@ -172,11 +214,11 @@ export default function ActivityPage() {
                 </button>
               </div>
             </div>
-          ) : sessions.length === 0 ? (
+          ) : sessions.length === 0 && !query.trim() && !offset ? (
             <div className="launch-empty">
               <div>
                 <h3>No runs yet.</h3>
-                <p>Configure a run once, or save it as an automation below.</p>
+                <p>Configure a run once, or save it as an automation.</p>
               </div>
               <div className="empty-actions">
                 <button className="btn primary" type="button" onClick={() => setComposerMode("once")}>
@@ -187,20 +229,20 @@ export default function ActivityPage() {
           ) : visible.length === 0 ? (
             <div className="launch-empty slim">
               <div>
-                <h3>Nothing {FILTERS.find((f) => f.key === filter)?.label} right now.</h3>
+                <h3>No matching runs</h3>
                 <p>Runs matching this filter will appear here as the timeline moves.</p>
               </div>
               <div className="empty-actions">
-                <button className="btn" type="button" onClick={() => setFilter("all")}>
+                <button className="btn" type="button" onClick={() => { setFilter("all"); setQuery(""); selectWindow(0); }}>
                   Show all runs
                 </button>
               </div>
             </div>
           ) : (
-            <RunTable sessions={pageSessions} agents={agentNames} />
+            <RunTable sessions={pageSessions} agents={agentNames} automations={automations} />
           )}
         </div>
-        {!loading && visible.length > 0 && (
+        {!loading && !searching && visible.length > 0 && (
           <Pager
             page={currentPage}
             total={visible.length}
@@ -214,31 +256,21 @@ export default function ActivityPage() {
         )}
       </section>
 
-      <section className="operate-view automation-rail" aria-labelledby="automations-heading">
-        <AutomationPanel
-          onNew={() => setComposerMode("automation")}
-          refreshKey={automationRefresh}
-        />
-      </section>
-      </div>
+
 
       {composerMode && (
         <RunComposer
           initialMode={composerMode}
           onClose={() => setComposerMode(null)}
-          onRunCreated={() => {
-            setComposerMode(null);
-            void load();
-          }}
+          onRunCreated={id => { setComposerMode(null); router.push("/app/sessions/" + id); }}
           onAutomationCreated={(automation) => {
             setComposerMode(null);
             setMinted(automation);
-            setAutomationRefresh((current) => current + 1);
           }}
         />
       )}
 
-      {minted && <ShowAutomationSecrets minted={minted} onClose={() => setMinted(null)} />}
+      {minted && <ShowAutomationSecrets minted={minted} onClose={() => { setMinted(null); router.push("/app/automations/" + minted.subscription.id); }} />}
     </>
   );
 }

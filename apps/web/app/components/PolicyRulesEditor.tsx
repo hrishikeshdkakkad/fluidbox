@@ -7,9 +7,10 @@
 // what these rules MEAN (the matrix, the autonomy summary), and Publish is
 // where validation and persistence happen.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { ApprovalScope, PolicyAction, ToolRule } from "../lib/api";
+import { reconcileRuleCards, replaceRuleCard } from "../lib/policy-rule-cards";
 import { VERB } from "./PermissionMatrix";
 
 const ACTIONS: PolicyAction[] = ["allow", "approve", "deny"];
@@ -380,49 +381,26 @@ export function PolicyRulesEditor({
   knownTools: string[];
   onChange: (next: ToolRule[]) => void;
 }) {
-  // Stable per-CARD identity. A `ToolRule` carries no id (the strict publish
-  // parser refuses unknown fields, so one cannot ride in the document), and
-  // the array index is NOT identity: reorder or delete a rule and React would
-  // hand the next rule the previous one's card — carrying that card's own
-  // state, the half-typed matcher and the open/closed <details>, onto a
-  // different rule. So the editor keeps a parallel id list and moves it in
-  // lockstep with every mutation it performs.
-  const idSeq = useRef(0);
-  const ids = useRef<string[]>([]);
-  if (ids.current.length !== rules.length) {
-    // The list changed from OUTSIDE this editor and the LENGTH moved with it —
-    // a matrix click prepending a head rule is the live case. Old ids cannot be
-    // mapped onto new positions without knowing what happened, so re-key.
-    // (Length now matches, so a StrictMode double render does not re-key
-    // again.)
-    //
-    // This length check is NOT the whole story, and must not be mistaken for
-    // it: a SAME-LENGTH external replacement — a revert landing while the
-    // editor is open — keeps every id, which would carry a card's uncommitted
-    // matcher text onto a different rule. That case is handled a level up, by
-    // the page remounting this component on `formEpoch` whenever it replaces
-    // the draft from outside the editors. Do not delete that key.
-    ids.current = rules.map(() => `rule-${idSeq.current++}`);
-  }
+  // Keep draft-only card identity separate from the policy document. A rule
+  // moved by the editor or the matrix retains its card and local field state.
+  const [previousCards, setCards] = useState(() => reconcileRuleCards(rules));
+  const cards = rules === previousCards.rules ? previousCards : reconcileRuleCards(rules, previousCards);
+  if (cards !== previousCards) setCards(cards);
 
-  const replace = (index: number, next: ToolRule) =>
-    onChange(rules.map((r, i) => (i === index ? next : r)));
+  const replace = (index: number, next: ToolRule) => {
+    const edited = replaceRuleCard(cards, index, next);
+    setCards(edited);
+    onChange(edited.rules);
+  };
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= rules.length) return;
     const next = [...rules];
     [next[index], next[target]] = [next[target], next[index]];
-    [ids.current[index], ids.current[target]] = [ids.current[target], ids.current[index]];
     onChange(next);
   };
-  const remove = (index: number) => {
-    ids.current = ids.current.filter((_, i) => i !== index);
-    onChange(rules.filter((_, i) => i !== index));
-  };
-  const add = () => {
-    ids.current = [...ids.current, `rule-${idSeq.current++}`];
-    onChange([...rules, { match: [], action: "approve" }]);
-  };
+  const remove = (index: number) => onChange(rules.filter((_, i) => i !== index));
+  const add = () => onChange([...rules, { match: [], action: "approve" }]);
 
   return (
     <>
@@ -431,9 +409,9 @@ export function PolicyRulesEditor({
           <div>No rules — every tool resolves to the policy default.</div>
         </div>
       ) : (
-        rules.map((rule, index) => (
+        cards.cards.map(({ key, rule }, index) => (
           <RuleCard
-            key={ids.current[index]}
+            key={key}
             rule={rule}
             index={index}
             count={rules.length}

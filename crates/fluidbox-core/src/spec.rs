@@ -322,6 +322,9 @@ pub struct RunSpec {
     pub harness: String,
     pub runner_image: String,
     pub model: String,
+    /// Optional explicit override, pinned at the provider boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub task: String,
     /// M1 rows serialized this field as `repo` — the alias keeps them valid.
@@ -623,6 +626,7 @@ mod tests {
             harness: "claude-agent-sdk".into(),
             runner_image: "img".into(),
             model: "m".into(),
+            reasoning_effort: None,
             system_prompt: None,
             task: "t".into(),
             workspace: WorkspaceSpec::Scratch,
@@ -779,6 +783,7 @@ mod tests {
             harness: "claude-agent-sdk".into(),
             runner_image: "img".into(),
             model: "m".into(),
+            reasoning_effort: None,
             system_prompt: None,
             task: "t".into(),
             workspace: WorkspaceSpec::Scratch,

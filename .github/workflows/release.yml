@@ -1,7 +1,8 @@
 name: release
 
-# Publishes the five fluidbox images + the OCI Helm chart to GHCR. Free for
-# public repos; no model credentials are involved anywhere in this workflow.
+# Publishes the fluidbox images + the OCI Helm chart to GHCR, and the CLI
+# binaries to the GitHub Release (what install.sh downloads). Free for public
+# repos; no model credentials are involved anywhere in this workflow.
 #
 # The version is an INPUT, never derived from the ref. This workflow used to
 # trigger on `push: tags: ["v*"]` and read the version out of GITHUB_REF_NAME.
@@ -41,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, web, sandbox-runner, codex-runner, workspaced]
+        image: [server, web, sandbox-runner, codex-runner, fx-runner, pi-runner, perplexity-runner, workspaced]
         platform:
           - { os: ubuntu-latest, arch: amd64 }
           - { os: ubuntu-24.04-arm, arch: arm64 }
@@ -55,7 +56,7 @@ jobs:
             server)         echo "file=deploy/server.Dockerfile" >> "$GITHUB_OUTPUT"; echo "context=." >> "$GITHUB_OUTPUT" ;;
             web)            echo "file=deploy/web.Dockerfile"    >> "$GITHUB_OUTPUT"; echo "context=." >> "$GITHUB_OUTPUT" ;;
             sandbox-runner) echo "file=images/sandbox-runner/Dockerfile" >> "$GITHUB_OUTPUT"; echo "context=images" >> "$GITHUB_OUTPUT" ;;
-            codex-runner)   echo "file=images/codex-runner/Dockerfile"   >> "$GITHUB_OUTPUT"; echo "context=images" >> "$GITHUB_OUTPUT" ;;
+            codex-runner|fx-runner|pi-runner|perplexity-runner) echo "file=images/${{ matrix.image }}/Dockerfile"   >> "$GITHUB_OUTPUT"; echo "context=images" >> "$GITHUB_OUTPUT" ;;
             workspaced)     echo "file=deploy/workspaced.Dockerfile" >> "$GITHUB_OUTPUT"; echo "context=." >> "$GITHUB_OUTPUT" ;;
           esac
       - uses: docker/setup-buildx-action@v4
@@ -91,7 +92,7 @@ jobs:
     needs: build
     strategy:
       matrix:
-        image: [server, web, sandbox-runner, codex-runner, workspaced]
+        image: [server, web, sandbox-runner, codex-runner, fx-runner, pi-runner, perplexity-runner, workspaced]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -174,3 +175,66 @@ jobs:
           helm package deploy/helm/fluidbox --destination /tmp/chart \
             --version "$VERSION" --app-version "$VERSION"
           helm push /tmp/chart/fluidbox-*.tgz oci://ghcr.io/${{ github.repository_owner }}/charts
+
+  # The CLI, one native build per platform. Linux builds are static (musl), so
+  # one binary runs on any distribution.
+  cli:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release -p fluidbox-cli --target "$TARGET"
+      # Alpine is natively musl, which is the simplest working C toolchain for
+      # the TLS library's assembly and C.
+      - name: build (Linux, static)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e TARGET rust:alpine sh -ec '
+            apk add -q musl-dev cmake make perl
+            rustup target add "$TARGET"
+            cargo build --locked --release -p fluidbox-cli --target "$TARGET"'
+          sudo chown -R "$(id -u):$(id -g)" target
+      - name: package
+        run: |
+          mkdir dist
+          tar -C "target/$TARGET/release" -czf "dist/fluidbox-$TARGET.tar.gz" fluidbox
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  cli-release:
+    needs: cli
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - name: attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd dist
+          sha256sum fluidbox-*.tar.gz > SHA256SUMS
+          gh release upload "v$VERSION" fluidbox-*.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"

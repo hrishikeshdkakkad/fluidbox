@@ -327,23 +327,6 @@ pub(crate) async fn resolve_bundle_pins(
     Ok(serde_json::to_value(&refs)?)
 }
 
-// ─── Health ───────────────────────────────────────────────────────────────
-
-pub async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-pub async fn health_ready(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    sqlx::query("select 1").execute(&state.pool).await?;
-    let provider_ok = state.provider.healthcheck().await.is_ok();
-    Ok(Json(json!({
-        "status": "ready",
-        "db": true,
-        "provider": state.provider.runtime_name(),
-        "provider_ok": provider_ok,
-    })))
-}
-
 // ─── Agents & revisions ───────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -352,6 +335,7 @@ pub struct CreateAgent {
     pub description: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub policy: Option<String>,       // policy name
     pub runner_image: Option<String>, // defaults to configured sandbox image
@@ -403,75 +387,7 @@ fn requirements_json(reqs: Option<&Vec<ConnectionRequirement>>) -> ApiResult<Val
     }
 }
 
-/// Validate a harness id and return its (runner image, model) defaults.
-/// Unknown ids are a 422 — refused before anything persists.
-fn harness_defaults<'a>(
-    harness_id: &str,
-    cfg: &'a crate::config::Config,
-) -> Result<(&'a str, &'a str), ApiError> {
-    if !harness::is_known(harness_id) {
-        return Err(ApiError::UnprocessableEntity(format!(
-            "unknown harness '{harness_id}' (known: {})",
-            harness::KNOWN.join(", ")
-        )));
-    }
-    // The inherited default must be one the deployment SERVES: an agent
-    // created without an explicit model must not inherit a default the tenant
-    // key will 403 at its first model call.
-    match (
-        harness::default_runner_image(harness_id, cfg),
-        harness::servable_default_model(harness_id, cfg),
-    ) {
-        (Some(image), Some(model)) => Ok((image, model)),
-        _ => {
-            let known: Vec<&str> = harness::models(harness_id).iter().map(|m| m.id).collect();
-            Err(ApiError::UnprocessableEntity(format!(
-                "harness '{harness_id}' has no model this deployment serves (its models: {}); \
-                 widen llm.tenant.models and rotate the tenant key to enable it",
-                known.join(", ")
-            )))
-        }
-    }
-}
-
-/// Reject an EXPLICIT model that doesn't belong to the harness — a clean 422
-/// before anything persists, instead of a murky failure at the first model
-/// call. Inherited/default models are trusted (a shipped default is always a
-/// member of its list, pinned by a harness unit test).
-fn validate_model(
-    cfg: &crate::config::Config,
-    harness_id: &str,
-    model: &str,
-) -> Result<(), ApiError> {
-    if !harness::model_belongs(harness_id, model) {
-        let valid: Vec<&str> = harness::models(harness_id).iter().map(|m| m.id).collect();
-        return Err(ApiError::UnprocessableEntity(format!(
-            "model '{model}' is not valid for harness '{harness_id}' (valid: {})",
-            valid.join(", ")
-        )));
-    }
-    // Valid for the harness, but can THIS deployment serve it? In tenant key
-    // mode the answer is the allowlist the tenant's LiteLLM key was minted
-    // with; refusing here is a 422 before anything persists, instead of a 403
-    // at the first model call of an already-provisioned run.
-    if !harness::is_servable(cfg, model) {
-        let served: Vec<&str> = harness::servable_models(harness_id, cfg)
-            .iter()
-            .map(|m| m.id)
-            .collect();
-        return Err(ApiError::UnprocessableEntity(format!(
-            "model '{model}' is valid for harness '{harness_id}' but this deployment's LLM \
-             gateway does not serve it (served: {}); widen llm.tenant.models and rotate \
-             the tenant key to enable it",
-            if served.is_empty() {
-                "none".to_string()
-            } else {
-                served.join(", ")
-            }
-        )));
-    }
-    Ok(())
-}
+mod runtime;
 
 /// The deployment's RESOLVED network posture, asked of the provider rather
 /// than read from config — config says what was requested, the provider says
@@ -496,27 +412,21 @@ pub async fn list_harnesses(
     // provisioned. The catalog is where that gets caught instead. A harness
     // with no servable model is reported unavailable, and the dashboard hides
     // it rather than offering a run that cannot start.
-    let harnesses: Vec<Value> = harness::KNOWN
-        .iter()
-        .map(|&id| {
-            let models = harness::servable_models(id, &state.cfg);
-            json!({
-                "id": id,
-                "display_name": harness::display_name(id),
-                "hint": harness::hint(id),
-                "available": !models.is_empty(),
-                "default_model": harness::servable_default_model(id, &state.cfg),
-                "models": models
-                    .iter()
-                    .map(|m| json!({
-                        "id": m.id,
-                        "display_name": m.display_name,
-                        "hint": m.hint,
-                    }))
-                    .collect::<Vec<_>>(),
-            })
+    let state = &state;
+    let harnesses = futures::future::join_all(harness::KNOWN.iter().map(|&id| async move {
+        let catalog = crate::model_catalog::for_runtime(state, id).await;
+        json!({
+            "id": id,
+            "display_name": harness::display_name(id),
+            "hint": harness::hint(id),
+            "available": !catalog.models.is_empty(),
+            "search_only": id == harness::PERPLEXITY,
+            "default_model": catalog.default_model,
+            "model_source": catalog.source,
+            "models": catalog.models,
         })
-        .collect();
+    }))
+    .await;
     Ok(Json(json!({
         "harnesses": harnesses,
         "network": harnesses_network_block(state.provider.network_enforcer()),
@@ -540,6 +450,34 @@ fn inherit_unless_switched<'a>(
     }
 }
 
+fn validate_agent_name(name: &str) -> Result<(), ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "agent name must contain visible text".into(),
+        ));
+    }
+    if name.contains('\0') {
+        return Err(ApiError::BadRequest(
+            "agent name contains a null character".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn agent_revision_write_error(err: sqlx::Error) -> ApiError {
+    match err {
+        sqlx::Error::RowNotFound => ApiError::Conflict(
+            "the agent or policy changed while saving; reload and try again".into(),
+        ),
+        sqlx::Error::Database(ref db)
+            if db.constraint() == Some("agent_revisions_policy_id_fkey") =>
+        {
+            ApiError::Conflict("the policy changed while saving; reload and try again".into())
+        }
+        _ => err.into(),
+    }
+}
+
 pub async fn create_agent(
     principal: Principal,
     State(state): State<AppState>,
@@ -550,25 +488,29 @@ pub async fn create_agent(
             "creating agents requires admin or owner".into(),
         ));
     }
-    // Validate the harness BEFORE the agent row exists — a 422 here must not
-    // leave a revision-less agent behind.
+    validate_agent_name(&req.name)?;
+
     let harness_id = req.harness.as_deref().unwrap_or(harness::CLAUDE_AGENT_SDK);
-    let (default_image, default_model) = harness_defaults(harness_id, &state.cfg)?;
-    if let Some(m) = req.model.as_deref() {
-        validate_model(&state.cfg, harness_id, m)?;
-    }
+    let default_image = runtime::runner_image(harness_id, &state.cfg)?;
+    let catalog = crate::model_catalog::for_runtime(&state, harness_id).await;
+    let (model, reasoning_effort) = catalog.resolve(
+        harness_id,
+        req.model.as_deref(),
+        req.reasoning_effort.as_deref(),
+        None,
+    )?;
 
     let scope = principal.scope();
-    let agent =
-        fluidbox_db::create_agent(&state.pool, scope, &req.name, req.description.as_deref())
-            .await?;
-
-    // Create an initial revision so the agent is immediately runnable.
-    let policy_name = req.policy.as_deref().unwrap_or("default");
+    let fallback = if harness_id == harness::PERPLEXITY {
+        "web-search"
+    } else {
+        "default"
+    };
+    let policy_name = req.policy.as_deref().unwrap_or(fallback);
     let policy = fluidbox_db::get_policy_by_name(&state.pool, scope, policy_name)
         .await?
         .ok_or_else(|| ApiError::BadRequest(format!("unknown policy '{policy_name}'")))?;
-    let budgets = req.budgets.unwrap_or_default();
+    let budgets = serde_json::to_value(req.budgets.unwrap_or_default())?;
     let default_workspace = default_workspace_value(
         &state,
         scope,
@@ -580,52 +522,90 @@ pub async fn create_agent(
         Some(specs) => resolve_bundle_pins(&state, scope, specs).await?,
         None => json!([]),
     };
-    let rev = fluidbox_db::append_agent_revision(
-        &state.pool,
-        scope,
-        agent.id,
+    let requirements = requirements_json(req.connection_requirements.as_ref())?;
+    let network = network_json(req.network.as_ref())?;
+    runtime::validate_search_settings(
         harness_id,
-        req.runner_image.as_deref().unwrap_or(default_image),
-        req.model.as_deref().unwrap_or(default_model),
         req.system_prompt.as_deref(),
-        policy.id,
-        &serde_json::to_value(&budgets)?,
         default_workspace.as_ref(),
         &capability_pins,
-        &requirements_json(req.connection_requirements.as_ref())?,
-        network_json(req.network.as_ref())?.as_ref(),
+        &requirements,
+        network.as_ref(),
+    )?;
+    let (agent, rev) = fluidbox_db::register_agent(
+        &state.pool,
+        scope,
+        &req.name,
+        req.description.as_deref(),
+        fluidbox_db::NewAgentRevision {
+            harness: harness_id,
+            runner_image: req.runner_image.as_deref().unwrap_or(default_image),
+            model,
+            reasoning_effort,
+            system_prompt: req.system_prompt.as_deref(),
+            policy_id: policy.id,
+            budgets: &budgets,
+            default_workspace: default_workspace.as_ref(),
+            capability_bundles: &capability_pins,
+            connection_requirements: &requirements,
+            network: network.as_ref(),
+        },
     )
-    .await?;
+    .await
+    .map_err(agent_revision_write_error)?
+    .ok_or_else(|| {
+        ApiError::Conflict(format!(
+            "an agent named '{}' already exists; open the existing agent to append a revision",
+            req.name
+        ))
+    })?;
 
     Ok(Json(json!({ "agent": agent, "revision": rev })))
+}
+
+#[derive(Deserialize)]
+pub struct ListAgentsQuery {
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: i64,
 }
 
 pub async fn list_agents(
     principal: Principal,
     State(state): State<AppState>,
+    Query(query): Query<ListAgentsQuery>,
 ) -> ApiResult<Json<Value>> {
+    if query.limit.is_some_and(|limit| limit < 0) || query.offset < 0 {
+        return Err(ApiError::BadRequest(
+            "limit and offset must be nonnegative".into(),
+        ));
+    }
     let scope = principal.scope();
-    let agents = fluidbox_db::list_agents(&state.pool, scope).await?;
+    let agents = fluidbox_db::list_agents(&state.pool, scope, query.limit, query.offset).await?;
     Ok(Json(json!({ "agents": agents })))
 }
 
 pub async fn get_agent(
     principal: Principal,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(identifier): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let scope = principal.scope();
-    let agent = fluidbox_db::get_agent(&state.pool, scope, id)
+    let agent = fluidbox_db::get_agent_by_identifier(&state.pool, scope, &identifier)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let revisions = fluidbox_db::list_revisions(&state.pool, scope, id).await?;
+    let revisions = fluidbox_db::list_revisions(&state.pool, scope, agent.id).await?;
     Ok(Json(json!({ "agent": agent, "revisions": revisions })))
 }
 
 #[derive(Deserialize)]
 pub struct AddRevision {
+    /// The revision the edit was based on. Zero represents an empty history.
+    /// If omitted, the request compares against the head it reads for inheritance.
+    pub base_rev: Option<i32>,
     pub harness: Option<String>,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub system_prompt: Option<String>,
     pub policy: Option<String>,
     pub runner_image: Option<String>,
@@ -652,7 +632,7 @@ pub struct AddRevision {
 pub async fn add_revision(
     principal: Principal,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(identifier): Path<String>,
     Json(req): Json<AddRevision>,
 ) -> ApiResult<Json<Value>> {
     if !rbac::can_mutate_resources(&principal) {
@@ -661,20 +641,32 @@ pub async fn add_revision(
         ));
     }
     let scope = principal.scope();
-    let agent = fluidbox_db::get_agent(&state.pool, scope, id)
+    let agent = fluidbox_db::get_agent_by_identifier(&state.pool, scope, &identifier)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let latest = fluidbox_db::latest_revision(&state.pool, scope, id).await?;
+    let latest = fluidbox_db::latest_revision(&state.pool, scope, agent.id).await?;
+    let head = latest.as_ref().map_or(0, |revision| revision.rev);
+    let base_rev = req.base_rev.unwrap_or(head);
+    if base_rev < 0 {
+        return Err(ApiError::BadRequest("base_rev must be nonnegative".into()));
+    }
+    if base_rev != head {
+        return Err(agent_revision_conflict(base_rev, head));
+    }
     // Inherit from the latest revision unless overridden.
     let harness_id = req
         .harness
         .as_deref()
         .or(latest.as_ref().map(|r| r.harness.as_str()))
         .unwrap_or(harness::CLAUDE_AGENT_SDK);
-    let (default_image, default_model) = harness_defaults(harness_id, &state.cfg)?;
-    if let Some(m) = req.model.as_deref() {
-        validate_model(&state.cfg, harness_id, m)?;
-    }
+    let default_image = runtime::runner_image(harness_id, &state.cfg)?;
+    let catalog = crate::model_catalog::for_runtime(&state, harness_id).await;
+    let (model, reasoning_effort) = catalog.resolve(
+        harness_id,
+        req.model.as_deref(),
+        req.reasoning_effort.as_deref(),
+        latest.as_ref(),
+    )?;
     let harness_changed = latest
         .as_ref()
         .map(|r| r.harness != harness_id)
@@ -718,15 +710,14 @@ pub async fn add_revision(
             .map(|r| r.capability_bundles.clone())
             .unwrap_or_else(|| json!([])),
     };
-    // Omitted → inherit the previous requirements verbatim; explicit list (incl.
-    // []) is validated + re-stored (append-only on the revision).
-    let requirements = match &req.connection_requirements {
-        Some(_) => requirements_json(req.connection_requirements.as_ref())?,
-        None => latest
-            .as_ref()
-            .map(|r| r.connection_requirements.clone())
-            .unwrap_or_else(|| json!([])),
-    };
+    let requirements = crate::bindings::inherit_revision_requirements(
+        &state.pool,
+        scope,
+        latest.as_ref(),
+        req.connection_requirements,
+    )
+    .await?;
+    let requirements = requirements_json(Some(&requirements))?;
     // Same inheritance rule as the pins: omitted keeps what the previous
     // revision declared, so appending a revision for an unrelated reason never
     // silently drops the agent's network declaration.
@@ -735,35 +726,58 @@ pub async fn add_revision(
         None => latest.as_ref().and_then(|r| r.network.clone()),
     };
 
-    let rev = fluidbox_db::append_agent_revision(
-        &state.pool,
-        scope,
-        agent.id,
+    let system_prompt = req
+        .system_prompt
+        .as_deref()
+        .or(latest.as_ref().and_then(|r| r.system_prompt.as_deref()));
+    runtime::validate_search_settings(
         harness_id,
-        inherit_unless_switched(
-            req.runner_image.as_deref(),
-            latest.as_ref().map(|r| r.runner_image.as_str()),
-            harness_changed,
-            default_image,
-        ),
-        inherit_unless_switched(
-            req.model.as_deref(),
-            latest.as_ref().map(|r| r.model.as_str()),
-            harness_changed,
-            default_model,
-        ),
-        req.system_prompt
-            .as_deref()
-            .or(latest.as_ref().and_then(|r| r.system_prompt.as_deref())),
-        policy_id,
-        &budgets,
+        system_prompt,
         default_workspace.as_ref(),
         &capability_pins,
         &requirements,
         network.as_ref(),
+    )?;
+    let result = fluidbox_db::append_agent_revision_if_current(
+        &state.pool,
+        scope,
+        agent.id,
+        base_rev,
+        fluidbox_db::NewAgentRevision {
+            harness: harness_id,
+            runner_image: inherit_unless_switched(
+                req.runner_image.as_deref(),
+                latest.as_ref().map(|r| r.runner_image.as_str()),
+                harness_changed,
+                default_image,
+            ),
+            model,
+            reasoning_effort,
+            system_prompt,
+            policy_id,
+            budgets: &budgets,
+            default_workspace: default_workspace.as_ref(),
+            capability_bundles: &capability_pins,
+            connection_requirements: &requirements,
+            network: network.as_ref(),
+        },
     )
-    .await?;
-    Ok(Json(json!({ "revision": rev })))
+    .await
+    .map_err(agent_revision_write_error)?;
+    match result {
+        fluidbox_db::AppendAgentRevision::Appended(revision) => {
+            Ok(Json(json!({ "revision": revision })))
+        }
+        fluidbox_db::AppendAgentRevision::Stale { head } => {
+            Err(agent_revision_conflict(base_rev, head))
+        }
+    }
+}
+
+fn agent_revision_conflict(base_rev: i32, head: i32) -> ApiError {
+    ApiError::Conflict(format!(
+        "the agent moved to revision {head} since this edit loaded revision {base_rev}; reload the agent and reapply your edit"
+    ))
 }
 
 // ─── Policies ─────────────────────────────────────────────────────────────
@@ -1405,6 +1419,8 @@ pub async fn delete_policy(
 pub struct CreateSession {
     /// Agent name or id.
     pub agent: String,
+    /// Reject an intervening edit between reviewing a revision and launching it.
+    pub expected_rev: Option<i32>,
     pub task: String,
     /// Explicit invocation workspace. Omitted → the agent revision's default
     /// workspace → scratch.
@@ -1479,7 +1495,10 @@ pub async fn create_session(
         scope,
         crate::run_service::CreateRun {
             agent: req.agent,
-            revision: crate::run_service::RevisionSelector::Latest,
+            revision: match req.expected_rev {
+                Some(rev) => crate::run_service::RevisionSelector::Expected(rev),
+                None => crate::run_service::RevisionSelector::Latest,
+            },
             task: req.task,
             explicit_workspace: explicit,
             // Re-derived so the revision-default FALLBACK is held to the same
@@ -1527,30 +1546,11 @@ pub async fn create_session(
     Ok(Json(json!({ "session": session })))
 }
 
-#[derive(Deserialize)]
-pub struct ListQuery {
-    #[serde(default = "default_limit")]
-    pub limit: i64,
-}
+mod activity;
+pub use activity::list_sessions;
+
 fn default_limit() -> i64 {
     50
-}
-
-pub async fn list_sessions(
-    principal: Principal,
-    State(state): State<AppState>,
-    Query(q): Query<ListQuery>,
-) -> ApiResult<Json<Value>> {
-    let scope = principal.scope();
-    // A plain member sees only runs it invoked; operator / runs.read_all
-    // holders see every run in the tenant. The filter is applied in SQL.
-    let invoked_by = if rbac::can_read_all_runs(&principal) {
-        None
-    } else {
-        Some(principal.user_id().unwrap_or_else(Uuid::nil))
-    };
-    let sessions = fluidbox_db::list_sessions(&state.pool, scope, invoked_by, q.limit).await?;
-    Ok(Json(json!({ "sessions": sessions })))
 }
 
 pub async fn get_session(
@@ -1925,212 +1925,4 @@ pub async fn get_cost(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn harnesses_payload_reports_the_resolved_enforcer_not_the_config() {
-        // The value must come from the PROVIDER. Echoing config is the bug that
-        // let FLUIDBOX_NETWORK_ENFORCER=cilium sit on a cluster with no enforcer.
-        let body = harnesses_network_block(&fluidbox_core::traits::NoNetworkEnforcer);
-        assert_eq!(body["supports_egress_grants"], serde_json::json!(false));
-        assert_eq!(body["enforcer"], serde_json::json!("none"));
-    }
-
-    #[test]
-    fn harnesses_payload_reports_a_live_egress_capable_enforcer() {
-        // The NoNetworkEnforcer case alone passes even if the block hardcodes
-        // "none"/false. A fake that answers "cilium"/true proves BOTH fields are
-        // delegated to the argument, not baked in.
-        struct FakeCiliumEnforcer;
-
-        #[async_trait::async_trait]
-        impl fluidbox_core::traits::NetworkPolicyProvider for FakeCiliumEnforcer {
-            async fn prepare(
-                &self,
-                _granted: &fluidbox_core::traits::GrantedNetwork,
-            ) -> Result<(), fluidbox_core::traits::NetworkPolicyError> {
-                Ok(())
-            }
-            async fn verify(
-                &self,
-                _granted: &fluidbox_core::traits::GrantedNetwork,
-            ) -> Result<(), fluidbox_core::traits::NetworkPolicyError> {
-                Ok(())
-            }
-            async fn revoke(
-                &self,
-                _granted: &fluidbox_core::traits::GrantedNetwork,
-            ) -> Result<(), fluidbox_core::traits::NetworkPolicyError> {
-                Ok(())
-            }
-            fn enforcer_name(&self) -> &'static str {
-                "cilium"
-            }
-            fn supports_egress_grants(&self) -> bool {
-                true
-            }
-        }
-
-        let body = harnesses_network_block(&FakeCiliumEnforcer);
-        assert_eq!(body["enforcer"], serde_json::json!("cilium"));
-        assert_eq!(body["supports_egress_grants"], serde_json::json!(true));
-    }
-
-    /// `LocalCopy` is host-filesystem read access with no root and no tenant
-    /// meaning, and `POST /v1/sessions` admits ANY authenticated principal — so
-    /// the authority must be derived from the principal CLASS, not from a
-    /// comment about the admin token.
-    #[test]
-    fn local_copy_authority_is_operator_only() {
-        let scope = TenantScope::assume(Uuid::new_v4());
-        assert_eq!(
-            LocalPathAuthority::of(&Principal::Operator { scope }),
-            LocalPathAuthority::Operator
-        );
-        // Every non-operator principal — member, admin, owner, PAT alike; the
-        // roles live inside UserPrincipal and none of them opens this door.
-        for roles in [
-            vec![],
-            vec!["member".to_string()],
-            vec!["owner".to_string()],
-        ] {
-            let user = Principal::User(crate::auth::UserPrincipal {
-                tenant_id: scope.tenant_id(),
-                user_id: Uuid::new_v4(),
-                membership_id: Uuid::new_v4(),
-                roles,
-                auth: crate::auth::AuthContext::Pat {
-                    token_id: Uuid::new_v4(),
-                },
-            });
-            assert_eq!(
-                LocalPathAuthority::of(&user),
-                LocalPathAuthority::Denied,
-                "a non-operator principal must not reach a host path"
-            );
-        }
-    }
-
-    #[test]
-    fn same_origin_compares_parsed_origins_not_prefixes() {
-        assert!(same_origin(
-            "https://github.com/acme/site",
-            "https://github.com"
-        ));
-        // Default ports are equal to elided ones.
-        assert!(same_origin(
-            "https://github.com:443/x",
-            "https://github.com"
-        ));
-        // Prefix tricks that string checks would wave through.
-        assert!(!same_origin(
-            "https://github.com.evil.tld/acme/site",
-            "https://github.com"
-        ));
-        assert!(!same_origin("http://github.com/x", "https://github.com"));
-        assert!(!same_origin(
-            "https://github.com:8443/x",
-            "https://github.com"
-        ));
-        // The e2e file:// clone seam requires PATH containment, not merely
-        // a shared scheme.
-        assert!(same_origin("file:///tmp/fix/acme/site", "file:///tmp/fix"));
-        assert!(same_origin("file:///tmp/fix", "file:///tmp/fix/"));
-        assert!(!same_origin("file:///tmp/other/repo", "file:///tmp/fix"));
-        assert!(!same_origin("file:///tmp/fixother", "file:///tmp/fix"));
-        assert!(!same_origin("file:///tmp/fix", "https://github.com"));
-        assert!(!same_origin("not a url", "https://github.com"));
-    }
-
-    #[test]
-    fn revision_inheritance_re_defaults_on_harness_switch() {
-        // Same harness: previous value inherits.
-        assert_eq!(
-            inherit_unless_switched(None, Some("img:prev"), false, "img:default"),
-            "img:prev"
-        );
-        // Harness switched: the previous harness's value must NOT leak —
-        // fall to the new harness's default.
-        assert_eq!(
-            inherit_unless_switched(None, Some("img:prev"), true, "img:default"),
-            "img:default"
-        );
-        // Explicit always wins, switch or not.
-        assert_eq!(
-            inherit_unless_switched(Some("img:mine"), Some("img:prev"), true, "img:default"),
-            "img:mine"
-        );
-        assert_eq!(
-            inherit_unless_switched(Some("img:mine"), Some("img:prev"), false, "img:default"),
-            "img:mine"
-        );
-        // First revision (no previous): default.
-        assert_eq!(
-            inherit_unless_switched(None, None, false, "img:default"),
-            "img:default"
-        );
-    }
-
-    /// The reserved-name list and the ROUTER must not drift. axum matches a
-    /// static segment before `/{name}`, so a policy named after any static
-    /// `/policies/*` segment would be unreachable by its own URL — and a wrong
-    /// constant here is invisible to every other test (the same failure mode
-    /// DEVELOPING.md flags for the audience mapping, so it gets the same treatment:
-    /// read the router's source and compare).
-    ///
-    /// Reads `main.rs` rather than the built `Router` because axum exposes no
-    /// way to enumerate registered paths.
-    #[test]
-    fn policy_routes_are_all_reserved() {
-        let main_rs = include_str!("main.rs");
-        let mut segments: Vec<&str> = Vec::new();
-        for line in main_rs.lines() {
-            // `.route("/policies/<seg>...` — the FIRST segment after
-            // `/policies/` is the only one that can shadow `/{name}`.
-            let Some(rest) = line.split("\"/policies/").nth(1) else {
-                continue;
-            };
-            let Some(path) = rest.split('"').next() else {
-                continue;
-            };
-            let seg = path.split('/').next().unwrap_or_default();
-            // `{name}` IS the capture this test exists to protect.
-            if seg.is_empty() || seg.starts_with('{') {
-                continue;
-            }
-            segments.push(seg);
-        }
-        assert!(
-            !segments.is_empty(),
-            "found no static /policies/* routes in main.rs — the scraper broke, \
-             which would make this test vacuously green"
-        );
-        // The scraper understands `.route("/policies/…")` and nothing else. If
-        // the policy routes are ever moved under a nested Router, every path
-        // above becomes invisible and this test goes quietly vacuous — so make
-        // that a loud failure instead of a silent one.
-        assert!(
-            !main_rs.contains(".nest(\"/policies"),
-            "policy routes are now NESTED; this test only scrapes `.route(\"/policies/…\")` \
-             and would no longer see them. Teach the scraper the new shape before trusting it."
-        );
-        for seg in &segments {
-            assert!(
-                fluidbox_core::policy::is_reserved_policy_name(seg),
-                "route /policies/{seg} shadows /{{name}}, but '{seg}' is absent from \
-                 fluidbox_core::policy::RESERVED_POLICY_NAMES — a policy named '{seg}' \
-                 would be unreachable by its own URL. Add it there."
-            );
-        }
-        // …and nothing is reserved that no longer needs to be (a stale entry
-        // silently forbids a name users could otherwise have).
-        for name in fluidbox_core::policy::RESERVED_POLICY_NAMES {
-            assert!(
-                segments.contains(name),
-                "'{name}' is reserved but no /policies/{name} route exists — drop it \
-                 from RESERVED_POLICY_NAMES rather than forbidding a usable name."
-            );
-        }
-    }
-}
+mod tests;

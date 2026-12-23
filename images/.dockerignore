@@ -4,3 +4,5 @@
 # the shipped images: they are CI-only, and the runner tree is agent-writable in
 # the claude image, so anything we ship there is surface we did not need.
 **/*.test.mjs
+
+**/node_modules

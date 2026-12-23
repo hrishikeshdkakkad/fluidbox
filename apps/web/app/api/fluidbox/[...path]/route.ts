@@ -42,12 +42,20 @@ async function forward(req: Request, path: string[]) {
   // caller can never ride the injected operator token.
   if (AUTH === "workos") {
     const { withAuth } = await import("@workos-inc/authkit-nextjs");
-    const { user } = await withAuth();
+    const { user, organizationId } = await withAuth();
     if (!user) {
       return new Response(JSON.stringify({ error: "unauthorized" }), {
         status: 401,
         headers: { "content-type": "application/json" },
       });
+    }
+    if (req.method === "GET" && path.join("/") === "auth/me") {
+      // This web tier authenticates the human before attaching the control
+      // plane's operator credential. Scope browser drafts to the human.
+      return Response.json({
+        operator: true,
+        workos_draft_identity: { organization_id: organizationId ?? null, user_id: user.id },
+      }, { headers: { "cache-control": "no-store" } });
     }
   }
 

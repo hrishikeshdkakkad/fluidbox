@@ -99,6 +99,7 @@ curl -s -X POST $API/v1/agents -H "$H" -H "content-type: application/json" -d '{
 ```
 
 - `binding_mode: "invoking_user"` binds the **invoking user's own** active personal connection at run time; `"organization"` binds an org connection (the only mode available to schedules and webhooks — no interactive user exists there).
+- With `"organization"`, add `organization_connection_id` to require one specific connection when several match the same URL.
 - **Satisfaction is `all`, fail-closed:** every name in `required_tools` must exist in the selected connection's current snapshot, or binding fails at run creation — *before* model spend or sandbox provisioning. The run surface is exactly the required set; it is never silently narrowed to an intersection.
 - On `POST /v1/agents/{id}/revisions`: omit `connection_requirements` to inherit the previous revision's; `[]` clears them. Requirements live on the revision (append-only, like the system prompt); a run uses the current revision's.
 
@@ -145,6 +146,32 @@ Bundles attach to **agent revisions** and are **pinned at attach time**:
 
 - `"name"` resolves to the newest version **at that moment**, then pins it; `"name@N"` pins explicitly. Nothing floats — upgrading = appending a new revision. Omit `capability_bundles` on a new revision to inherit; `[]` clears.
 - Narrowing is **remove-only**, by bundle name, via the `capabilities` field on a subscription or a single run — the intersection of revision pins ∩ subscription keep-list ∩ per-run keep-list is what the run gets. A per-run `"capabilities": []` strips all sandbox bundles.
+
+## Remote devices (experimental)
+
+An enrolled computer can serve three read-only tools to an agent: `get_system_info`, `get_health` and `get_disk_usage`. They take no arguments, change nothing, and pass the same gate as any brokered tool.
+
+This is an early milestone and is **off by default**. Turn it on only for a control plane with a single replica, because pending operations are held in memory:
+
+```bash
+# on the control plane, then restart it
+FLUIDBOX_DEVICES=1
+
+# on the computer to enroll
+fluidbox endpoint enroll --name dev-machine-01
+fluidbox endpoint run
+```
+
+The control plane also needs `FLUIDBOX_CREDENTIAL_KEY`. Enrolling uses its URL and admin token once; `endpoint run` needs only the identity file that enrolling writes, and serves operations until you stop it.
+
+An agent asks for a device through an ordinary connection requirement whose connector URL is `fluidbox://device`:
+
+```json
+{ "slot": "laptop", "connector": { "url": "fluidbox://device" },
+  "required_tools": ["get_health"], "binding_mode": "organization" }
+```
+
+The computer decides again before running anything. `--disable <tool>` refuses one locally, and a refusal is recorded in the run's timeline. Revoking the device's connection stops it at once, including in a run already under way.
 
 ## What the run actually gets (and why drift can't hurt you)
 

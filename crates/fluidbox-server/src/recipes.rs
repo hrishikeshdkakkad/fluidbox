@@ -525,10 +525,8 @@ async fn resolve_params(
                         spec.name, conn.display_name
                     )));
                 }
-                // The SAME url precedence binding resolution matches on
-                // (endpoint_url — the concrete server — else base_url), so a
-                // requirement rendered from this object resolves back to this
-                // connection and no other.
+                // Match the URL precedence used by binding resolution:
+                // the concrete endpoint, then the base URL.
                 let base_url = conn
                     .metadata
                     .get("endpoint_url")
@@ -627,12 +625,12 @@ async fn resolve_params(
             }
             ParamWidget::Model { harness: h } => {
                 let m = value.as_str().unwrap_or_default();
-                if !harness::model_belongs(h, m) {
-                    return Err(ApiError::UnprocessableEntity(format!(
-                        "param '{}': model '{m}' is not valid for harness '{h}'",
-                        spec.name
-                    )));
-                }
+                crate::model_catalog::for_runtime(state, h).await.resolve(
+                    h,
+                    Some(m),
+                    None,
+                    None,
+                )?;
             }
             ParamWidget::Url => {
                 let url = value.as_str().unwrap_or_default();
@@ -683,7 +681,7 @@ async fn prepare(
     let render_params = resolve_params(state, scope, &specs, &effective).await?;
 
     // 3) Render the definition.
-    let rendered = recipe::render_definition(
+    let mut rendered = recipe::render_definition(
         &def,
         &RenderCtx {
             params: &render_params,
@@ -691,6 +689,7 @@ async fn prepare(
         },
     )
     .map_err(ApiError::UnprocessableEntity)?;
+    crate::bindings::pin_legacy_recipe_connection(version, &effective, &mut rendered)?;
 
     // 4) Per-object checks, mirroring the manual creation handlers.
     let prepared = prepare_objects(state, principal, instance_name, &def, rendered).await?;
@@ -732,32 +731,19 @@ async fn prepare_objects(
 
     let mut agents = Vec::with_capacity(rendered.agents.len());
     for a in rendered.agents {
-        let (default_image, default_model) = match (
-            harness::default_runner_image(&a.harness, &state.cfg),
-            harness::default_model(&a.harness, &state.cfg),
-        ) {
-            (Some(i), Some(m)) => (i.to_string(), m.to_string()),
-            _ => {
-                return Err(ApiError::UnprocessableEntity(format!(
-                    "agents[{}]: unknown harness '{}' (known: {})",
-                    a.slot,
-                    a.harness,
-                    harness::KNOWN.join(", ")
-                )))
-            }
-        };
-        let model = match a.model {
-            Some(m) => {
-                if !harness::model_belongs(&a.harness, &m) {
-                    return Err(ApiError::UnprocessableEntity(format!(
-                        "agents[{}]: model '{m}' is not valid for harness '{}'",
-                        a.slot, a.harness
-                    )));
-                }
-                m
-            }
-            None => default_model,
-        };
+        let default_image = harness::default_runner_image(&a.harness, &state.cfg)
+            .ok_or_else(|| {
+                ApiError::UnprocessableEntity(format!(
+                    "agents[{}]: unknown harness '{}'",
+                    a.slot, a.harness
+                ))
+            })?
+            .to_owned();
+        let catalog = crate::model_catalog::for_runtime(state, &a.harness).await;
+        let model = catalog
+            .resolve(&a.harness, a.model.as_deref(), None, None)?
+            .0
+            .to_owned();
         let budgets: Budgets = match &a.budgets {
             Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
                 ApiError::UnprocessableEntity(format!("agents[{}].budgets: {e}", a.slot))
@@ -777,6 +763,7 @@ async fn prepare_objects(
                 a.slot
             ))
         })?;
+        crate::bindings::validate_recipe_connections(&state.pool, scope, &requirements).await?;
         let capability_pins = if a.capability_bundles.is_empty() {
             json!([])
         } else {

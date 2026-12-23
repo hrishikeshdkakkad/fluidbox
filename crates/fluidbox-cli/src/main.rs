@@ -4,9 +4,13 @@
 //! event stream, and reads results back. It holds no logic of its own — every
 //! verdict, number and artifact it prints was produced by the control plane.
 
+mod answers;
 mod apply;
+mod auth;
 mod bind;
+mod chat;
 mod client;
+mod commands;
 mod endpoint;
 mod follow;
 mod style;
@@ -16,10 +20,10 @@ mod timeline;
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use client::Client;
-use serde_json::{json, Value};
+use commands::{print_summary, resolve_id, str_of};
+use serde_json::json;
 use std::io::IsTerminal;
 use std::process::ExitCode;
-use summary::{DiffState, RunView};
 
 /// Exit status of `run`/`watch` when the run ended anywhere but `completed`,
 /// so a script can tell "the agent failed" (2) from "the CLI failed" (1).
@@ -28,8 +32,13 @@ const EXIT_RUN_NOT_COMPLETED: u8 = 2;
 #[derive(Parser)]
 #[command(
     name = "fluidbox",
-    about = "Run governed AI coding agents in disposable sandboxes",
+    version,
+    about = "Run governed AI agents from your terminal",
+    override_usage = "fluidbox [OPTIONS] [\"TASK\"]\n       fluidbox [OPTIONS] <COMMAND>",
     after_help = "Examples:\n  \
+        fluidbox                      start a session and type what you want done\n  \
+        fluidbox \"Check disk health\"  one task, then exit\n  \
+        fluidbox login                sign in with your browser\n  \
         fluidbox run --repo . --task \"Fix the failing test\"\n  \
         fluidbox show                 the latest run: timeline, gate decisions, cost\n  \
         fluidbox apply                write the latest run's change into your repo\n\n\
@@ -37,15 +46,10 @@ const EXIT_RUN_NOT_COMPLETED: u8 = 2;
         over budget, 1 = the CLI could not do what was asked."
 )]
 struct Cli {
-    /// Control plane URL
-    #[arg(
-        long,
-        env = "FLUIDBOX_API_URL",
-        default_value = "http://127.0.0.1:8787",
-        global = true
-    )]
-    url: String,
-    /// Admin token (or a personal access token)
+    /// Server to use [default: the one you signed in to]
+    #[arg(long, env = "FLUIDBOX_API_URL", global = true)]
+    url: Option<String>,
+    /// Use this token instead of your sign-in (with no --url: a local server)
     // `hide_env_values`: without it `--help` prints the live credential.
     #[arg(
         long,
@@ -54,15 +58,36 @@ struct Cli {
         global = true
     )]
     token: Option<String>,
+    /// What the agent should do, in quotes. Leave it out to start a session.
+    task: Option<String>,
+    /// Agent to use for the task or session
+    #[arg(short, long)]
+    agent: Option<String>,
+    /// Code to work on: owner/name, a URL, or a folder
+    #[arg(long)]
+    repo: Option<String>,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Sign in with your browser.
+    Login {
+        /// Your organization, to skip being asked for it.
+        #[arg(long)]
+        org: Option<String>,
+        /// Read a token from stdin instead of opening a browser.
+        #[arg(long)]
+        with_token: bool,
+    },
+    /// Sign out on this computer.
+    Logout,
+    /// Show who you are signed in as.
+    Whoami,
     /// Start a run of an agent, follow it, and summarize the result.
     Run {
-        #[arg(long, default_value = "claude-fixer")]
+        #[arg(long, default_value = chat::DEFAULT_AGENT)]
         agent: String,
         /// What the agent should do this time.
         #[arg(long)]
@@ -156,139 +181,6 @@ enum Cmd {
     },
 }
 
-fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
-}
-
-/// A full session id from what the user typed: nothing (the latest run), a
-/// full UUID, or an unambiguous prefix of a recent one.
-async fn resolve_id(client: &Client, given: Option<&str>) -> Result<String> {
-    let given = given.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(id) = given {
-        if id.len() == 36 {
-            return Ok(id.to_string());
-        }
-    }
-    let res = client.get("/v1/sessions?limit=100").await?;
-    let sessions = res["sessions"].as_array().cloned().unwrap_or_default();
-    match given {
-        None => sessions
-            .first()
-            .map(|s| str_of(s, "id").to_string())
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                anyhow!(
-                    "there are no runs yet. Start one:  {} run --repo <path> --task \"…\"",
-                    client.cli
-                )
-            }),
-        Some(prefix) => {
-            let hits: Vec<&str> = sessions
-                .iter()
-                .map(|s| str_of(s, "id"))
-                .filter(|id| id.starts_with(prefix))
-                .collect();
-            match hits.as_slice() {
-                [one] => Ok(one.to_string()),
-                [] => Err(anyhow!(
-                    "no recent run has an id starting with '{prefix}' (see: {} sessions)",
-                    client.cli
-                )),
-                many => Err(anyhow!(
-                    "'{prefix}' matches {} runs — use more of the id:\n  {}",
-                    many.len(),
-                    many.join("\n  ")
-                )),
-            }
-        }
-    }
-}
-
-/// The run's whole ledger, in `seq` order.
-async fn all_events(client: &Client, id: &str) -> Result<Vec<Value>> {
-    let mut events: Vec<Value> = Vec::new();
-    let mut after: i64 = 0;
-    loop {
-        let res = client
-            .get(&format!("/v1/sessions/{id}/events?after={after}&limit=500"))
-            .await?;
-        let page = res["events"].as_array().cloned().unwrap_or_default();
-        let n = page.len();
-        if let Some(last) = page
-            .last()
-            .and_then(|e| e.get("seq"))
-            .and_then(|s| s.as_i64())
-        {
-            after = last;
-        }
-        events.extend(page);
-        if n < 500 {
-            return Ok(events);
-        }
-    }
-}
-
-enum Diff {
-    Patch(String),
-    Missing(String),
-    Absent,
-}
-
-async fn load_diff(client: &Client, id: &str, events: &[Value]) -> Result<Diff> {
-    let res = client.get(&format!("/v1/sessions/{id}/artifacts")).await?;
-    let diff_id = res["artifacts"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| str_of(x, "kind") == "diff"))
-        .map(|a| str_of(a, "id").to_string());
-    if let Some(aid) = diff_id {
-        let art = client
-            .get(&format!("/v1/sessions/{id}/artifacts/{aid}"))
-            .await?;
-        return Ok(Diff::Patch(
-            art.pointer("/artifact/content")
-                .and_then(|c| c.as_str())
-                .unwrap_or("")
-                .to_string(),
-        ));
-    }
-    // No artifact: the ledger says why, when it knows.
-    let missing = events.iter().rev().find_map(|ev| {
-        let d = ev.pointer("/payload/data")?;
-        (str_of(ev, "type") == "artifact.missing" && str_of(d, "kind") == "diff")
-            .then(|| str_of(d, "reason").to_string())
-    });
-    Ok(match missing {
-        Some(reason) => Diff::Missing(reason),
-        None => Diff::Absent,
-    })
-}
-
-/// Read the run back and print its summary. Returns the status it found.
-async fn print_summary(client: &Client, id: &str, suggest_show: bool) -> Result<String> {
-    let res = client.get(&format!("/v1/sessions/{id}")).await?;
-    let events = all_events(client, id).await?;
-    let diff = load_diff(client, id, &events).await?;
-    let view = RunView {
-        session: &res["session"],
-        usage: &res["usage"],
-        events: &events,
-        diff: match &diff {
-            Diff::Patch(p) => DiffState::Patch(p),
-            Diff::Missing(r) => DiffState::Missing(r.clone()),
-            Diff::Absent => DiffState::Absent,
-        },
-        suggest_show,
-    };
-    for line in summary::render_summary(&view, &client.cli) {
-        println!("{line}");
-    }
-    Ok(res
-        .pointer("/session/status")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string())
-}
-
 fn exit_for(status: &str) -> u8 {
     if status == "completed" {
         0
@@ -307,26 +199,80 @@ fn follow_opts(verbose: bool) -> follow::FollowOpts {
     }
 }
 
-fn age(created_at: &str) -> String {
-    let Ok(t) = chrono::DateTime::parse_from_rfc3339(created_at) else {
-        return String::new();
-    };
-    let secs = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds();
-    match secs {
-        s if s < 60 => "just now".into(),
-        s if s < 3600 => format!("{}m ago", s / 60),
-        s if s < 86_400 => format!("{}h ago", s / 3600),
-        s => format!("{}d ago", s / 86_400),
-    }
-}
-
 fn no_admin_token() -> anyhow::Error {
     anyhow!(
-        "no admin token. The control plane's token is FLUIDBOX_ADMIN_TOKEN in the .env of \
-         your fluidbox checkout.\n  Run the CLI through the checkout's launcher, which loads \
-         it for you:  ./fluidbox …\n  or pass it yourself:  --token <token>  /  \
-         export FLUIDBOX_ADMIN_TOKEN=<token>"
+        "not signed in. Sign in with:  fluidbox login\n  \
+         Running your own server from a checkout? Its launcher signs you in:  ./fluidbox …\n  \
+         or pass its admin token:  --token <token>  /  export FLUIDBOX_ADMIN_TOKEN=<token>"
     )
+}
+
+/// A lone word is far likelier to be a mistyped command than a task, and a
+/// task costs money.
+fn check_task(task: &str) -> Result<()> {
+    if task.split_whitespace().nth(1).is_none() {
+        return Err(anyhow!(
+            "there is no command '{}' (see: fluidbox --help). \
+             To give an agent a task, write it as a sentence in quotes",
+            task.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// `fluidbox` and `fluidbox "task"`.
+async fn converse(
+    cli: Cli,
+    target: auth::Target,
+    connect: impl Fn(auth::Target) -> Result<Client>,
+) -> Result<u8> {
+    let opts = follow_opts(false);
+    if let Some(task) = &cli.task {
+        check_task(task)?;
+    } else if !opts.interactive {
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        return Ok(2);
+    }
+    let mut target = target;
+    if target.token.is_none() {
+        // Only offer the browser for a server this person already chose. The
+        // address can also come from a `.env` in whatever folder this is.
+        let store = auth::Store::load()?;
+        let chosen = target.url == auth::CLOUD_URL || store.current.as_ref() == Some(&target.url);
+        if !opts.interactive || !chosen {
+            return Err(anyhow!(
+                "not signed in to {url}. Sign in with:  fluidbox login --url {url}",
+                url = target.url
+            ));
+        }
+        auth::login(auth::LoginOpts {
+            url: Some(target.url.clone()),
+            org: None,
+            with_token: false,
+        })
+        .await?;
+        target = auth::resolve(Some(target.url), None, &auth::Store::load()?);
+    }
+    let url = target.url.clone();
+    let client = connect(target)?;
+    let setup = chat::Setup::new(&client, cli.agent, cli.repo).await?;
+    let Some(task) = cli.task else {
+        let again = || {
+            connect(auth::resolve(
+                Some(url.clone()),
+                None,
+                &auth::Store::load()?,
+            ))
+        };
+        chat::session(client, setup, opts, again).await?;
+        return Ok(0);
+    };
+    let (_, ended) = chat::run_task(&client, &setup, &task, &opts).await?;
+    Ok(match ended {
+        chat::Ended::At(status) => exit_for(&status),
+        chat::Ended::LeftRunning => 0,
+    })
 }
 
 async fn run(cli: Cli) -> Result<u8> {
@@ -335,18 +281,54 @@ async fn run(cli: Cli) -> Result<u8> {
         .filter(|s| !s.trim().is_empty());
     let launcher = invoked_as.is_some();
     let name = invoked_as.unwrap_or_else(|| "fluidbox".to_string());
-    // The endpoint client has its own credential (the device identity file);
-    // only `endpoint enroll` needs the admin token, and asks for it itself.
-    if let Cmd::Endpoint { cmd } = &cli.cmd {
-        return endpoint::dispatch(cmd.clone(), cli.url, cli.token, name, launcher).await;
+    if cli.cmd.is_some() && (cli.task.is_some() || cli.agent.is_some() || cli.repo.is_some()) {
+        return Err(anyhow!(
+            "a task, --agent and --repo go after the command, or without one"
+        ));
     }
-    let token = cli
-        .token
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(no_admin_token)?;
-    let client = Client::new(cli.url, token, name, launcher);
+    match &cli.cmd {
+        Some(Cmd::Login { org, with_token }) => {
+            auth::login(auth::LoginOpts {
+                url: cli.url,
+                org: org.clone(),
+                with_token: *with_token,
+            })
+            .await?;
+            return Ok(0);
+        }
+        Some(Cmd::Logout) => {
+            auth::logout(cli.url)?;
+            return Ok(0);
+        }
+        _ => {}
+    }
+    // The endpoint client has its own credential (the device identity file);
+    // only `endpoint enroll` needs a sign-in, and asks for it itself. With an
+    // explicit token an unreadable credentials file is nobody's problem.
+    let store = if cli.token.is_some() || matches!(cli.cmd, Some(Cmd::Endpoint { .. })) {
+        auth::Store::load().unwrap_or_default()
+    } else {
+        auth::Store::load()?
+    };
+    let target = auth::resolve(cli.url.clone(), cli.token.clone(), &store);
+    let connect = |t: auth::Target| {
+        let token = t.token.ok_or_else(no_admin_token)?;
+        Ok(Client::new(t.url, token, name.clone(), launcher))
+    };
+    let cmd = match cli.cmd {
+        Some(Cmd::Endpoint { cmd }) => {
+            return endpoint::dispatch(cmd, target.url, target.token, name, launcher).await;
+        }
+        Some(Cmd::Whoami) => {
+            auth::status(&target, &store);
+            return Ok(0);
+        }
+        None => return converse(cli, target, connect).await,
+        Some(cmd) => cmd,
+    };
+    let client = connect(target)?;
 
-    match cli.cmd {
+    match cmd {
         Cmd::Run {
             agent,
             task,
@@ -432,25 +414,7 @@ async fn run(cli: Cli) -> Result<u8> {
             let status = print_summary(&client, &id, true).await?;
             return Ok(exit_for(&status));
         }
-        Cmd::Sessions => {
-            let res = client.get("/v1/sessions?limit=20").await?;
-            let list = res["sessions"].as_array().cloned().unwrap_or_default();
-            if list.is_empty() {
-                println!(
-                    "(no runs yet — start one:  {} run --repo <path> --task \"…\")",
-                    client.cli
-                );
-            }
-            for s in list {
-                println!(
-                    "{}  {:<18}  {:>8}  {}",
-                    str_of(&s, "id"),
-                    str_of(&s, "status"),
-                    age(str_of(&s, "created_at")),
-                    timeline::clip(str_of(&s, "task"), 60)
-                );
-            }
-        }
+        Cmd::Sessions => commands::list_runs(&client).await?,
         Cmd::Get { id } => {
             let res = client.get(&format!("/v1/sessions/{id}")).await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
@@ -461,107 +425,9 @@ async fn run(cli: Cli) -> Result<u8> {
             let status = print_summary(&client, &id, true).await?;
             return Ok(exit_for(&status));
         }
-        Cmd::Show { id, verbose } => {
-            let id = resolve_id(&client, id.as_deref()).await?;
-            let res = client.get(&format!("/v1/sessions/{id}")).await?;
-            let session = &res["session"];
-            println!(
-                "{} {id}  {}  {}",
-                style::bold("run"),
-                str_of(session, "status"),
-                style::dim(&age(str_of(session, "created_at")))
-            );
-            for line in summary::render_header(session) {
-                println!("{line}");
-            }
-            println!();
-            let mut tl = timeline::Timeline::new(verbose);
-            for ev in all_events(&client, &id).await? {
-                for line in tl.render(&ev).lines {
-                    println!("{line}");
-                }
-            }
-            print_summary(&client, &id, false).await?;
-        }
-        Cmd::Diff { id } => {
-            let id = resolve_id(&client, id.as_deref()).await?;
-            let events = all_events(&client, &id).await?;
-            match load_diff(&client, &id, &events).await? {
-                Diff::Patch(patch) if patch.trim().is_empty() => {
-                    eprintln!("run {id} changed no files");
-                }
-                Diff::Patch(patch) => {
-                    // Raw and unstyled: this output is meant for `git apply`.
-                    print!("{patch}");
-                    if !patch.ends_with('\n') {
-                        println!();
-                    }
-                }
-                Diff::Missing(reason) => {
-                    return Err(anyhow!("run {id}: the diff was not collected — {reason}"));
-                }
-                Diff::Absent => {
-                    return Err(anyhow!(
-                        "run {id} has no diff yet (it is collected when the run ends — see: {} show {id})",
-                        client.cli
-                    ));
-                }
-            }
-        }
-        Cmd::Apply { id, to, check } => {
-            let id = resolve_id(&client, id.as_deref()).await?;
-            let res = client.get(&format!("/v1/sessions/{id}")).await?;
-            let ws = res
-                .pointer("/session/run_spec/workspace")
-                .unwrap_or(&Value::Null);
-            let target = match to {
-                Some(dir) => dir,
-                None if str_of(ws, "kind") == "local_copy" && !str_of(ws, "path").is_empty() => {
-                    str_of(ws, "path").to_string()
-                }
-                None => {
-                    return Err(anyhow!(
-                        "run {id} did not copy a local directory, so there is no default place \
-                         to apply its diff. Say where:  {} apply {id} --to <checkout>",
-                        client.cli
-                    ))
-                }
-            };
-            let dir =
-                std::fs::canonicalize(&target).with_context(|| format!("{target} not found"))?;
-            let events = all_events(&client, &id).await?;
-            let patch = match load_diff(&client, &id, &events).await? {
-                Diff::Patch(patch) if patch.trim().is_empty() => {
-                    println!("run {id} changed no files — nothing to apply");
-                    return Ok(0);
-                }
-                Diff::Patch(patch) => patch,
-                Diff::Missing(reason) => {
-                    return Err(anyhow!("run {id}: the diff was not collected — {reason}"));
-                }
-                Diff::Absent => {
-                    return Err(anyhow!(
-                        "run {id} has no diff yet (it is collected when the run ends)"
-                    ));
-                }
-            };
-            apply::apply_patch(&dir, &patch, check)?;
-            let stat = summary::diffstat(&patch);
-            println!(
-                "{} {} {} {}",
-                style::green("✔"),
-                if check {
-                    "applies cleanly to"
-                } else {
-                    "applied to"
-                },
-                dir.display(),
-                style::dim(&format!("(+{} −{})", stat.added(), stat.removed()))
-            );
-            for f in &stat.files {
-                println!("    {} {}", f.kind, f.path);
-            }
-        }
+        Cmd::Show { id, verbose } => commands::show(&client, id.as_deref(), verbose).await?,
+        Cmd::Diff { id } => commands::diff(&client, id.as_deref()).await?,
+        Cmd::Apply { id, to, check } => commands::apply(&client, id.as_deref(), to, check).await?,
         Cmd::Approvals => {
             let res = client.get("/v1/approvals").await?;
             let list = res["approvals"].as_array().cloned().unwrap_or_default();
@@ -620,14 +486,11 @@ async fn run(cli: Cli) -> Result<u8> {
                 );
             }
         }
-        Cmd::Endpoint { .. } => {
-            return Err(anyhow!(
-                "endpoint commands are dispatched before authentication"
-            ));
+        Cmd::Login { .. } | Cmd::Logout | Cmd::Whoami | Cmd::Endpoint { .. } => {
+            return Err(anyhow!("this command is handled before signing in"));
         }
         Cmd::Agents => {
-            let res = client.get("/v1/agents").await?;
-            for a in res["agents"].as_array().cloned().unwrap_or_default() {
+            for a in commands::list_agents(&client).await? {
                 println!(
                     "{}  {}",
                     a["name"].as_str().unwrap_or(""),
@@ -658,6 +521,21 @@ mod tests {
     use clap::CommandFactory;
 
     #[test]
+    fn a_bare_argument_is_a_task_and_a_bare_word_is_not() {
+        let cli = Cli::try_parse_from(["fluidbox", "check disk health", "--agent", "ops"]).unwrap();
+        assert!(cli.cmd.is_none());
+        assert_eq!(cli.agent.as_deref(), Some("ops"));
+        assert!(check_task(cli.task.as_deref().unwrap()).is_ok());
+        // `sessions`, mistyped: refused, never billed.
+        let cli = Cli::try_parse_from(["fluidbox", "sesions"]).unwrap();
+        assert!(check_task(cli.task.as_deref().unwrap()).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["fluidbox", "sessions"]).unwrap().cmd,
+            Some(Cmd::Sessions)
+        ));
+    }
+
+    #[test]
     fn the_command_tree_is_well_formed() {
         Cli::command().debug_assert();
     }
@@ -685,7 +563,7 @@ mod tests {
             "t",
         ])
         .expect("global flags parse in either position");
-        assert_eq!(cli.url, "http://example.test:9");
+        assert_eq!(cli.url.as_deref(), Some("http://example.test:9"));
         assert_eq!(cli.token.as_deref(), Some("t"));
     }
 
@@ -693,15 +571,15 @@ mod tests {
     fn endpoint_run_parses_and_dispatches_without_any_token() {
         let mut cli = Cli::try_parse_from(["fluidbox", "endpoint", "run", "--once"])
             .expect("endpoint run parses with no token");
-        assert!(matches!(cli.cmd, Cmd::Endpoint { .. }));
+        assert!(matches!(cli.cmd, Some(Cmd::Endpoint { .. })));
         // Whatever the environment holds, a token-less endpoint command must
         // reach its own error (here: no identity file), not the admin-token one.
         cli.token = None;
-        cli.cmd = Cmd::Endpoint {
+        cli.cmd = Some(Cmd::Endpoint {
             cmd: endpoint::EndpointCmd::Status {
                 config: Some("/nonexistent/fluidbox/endpoint.json".into()),
             },
-        };
+        });
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

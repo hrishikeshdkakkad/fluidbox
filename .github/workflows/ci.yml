@@ -114,6 +114,13 @@ jobs:
           # on ubuntu-latest for the Dex container.
           FLUIDBOX_SERVER_BIN: ${{ github.workspace }}/target/debug/fluidbox-server
         run: bash scripts/identity-e2e.sh
+      # `fluidbox login` + the interactive session: the real CLI on a
+      # pseudo-terminal. Builds with the null provider, so it runs LAST: the
+      # suites above must exercise the ordinary binary.
+      - name: CLI sign-in and session acceptance
+        env:
+          PGBASE: postgres://postgres:postgres@127.0.0.1:5432
+        run: bash scripts/e2e-cli-session.sh
 
   # Phase C acceptance: connection ownership + run resource bindings, driven
   # end-to-end over HTTP against a REAL issuer (Dex) and a bearer-checked fake
@@ -400,6 +407,31 @@ jobs:
       # user, through the real permission gate.
       - run: node --test images/replay-runner/runner/test/*.test.mjs
         working-directory: .
+      - run: node --test images/codex-runner/test/exec-approval.test.mjs
+        working-directory: .
+      # Hermetic tests of the helper scripts themselves. No cluster, no server.
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py' && bash scripts/test-k8s-doctor.sh
+        working-directory: .
+
+  # Each runner image, built and driven offline through the runner contract. A
+  # dependency bump can pass every other job and still leave a harness unable to
+  # start: Codex 0.175 dropped the `untrusted` approval policy the gate relies on
+  # and reached main unnoticed, because only the manual e2e job built the image.
+  runner-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: codex, test: images/codex-runner/test/app-server-startup.test.mjs }
+          - { name: fx, test: images/test/harness.test.mjs }
+          - { name: pi, test: images/test/harness.test.mjs }
+          - { name: perplexity, test: images/test/harness.test.mjs }
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t runner:ci -f images/${{ matrix.name }}-runner/Dockerfile images
+      - run: docker run --rm -i --network=none --entrypoint node runner:ci --input-type=module < ${{ matrix.test }}
 
   # Supply-chain gate: advisories, licenses, bans, sources (deny.toml).
   deny:

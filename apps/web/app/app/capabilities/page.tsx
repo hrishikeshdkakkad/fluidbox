@@ -59,7 +59,7 @@ function Capabilities() {
   const params = useSearchParams();
   const tab = ((params.get("tab") as Tab) || "store") as Tab;
   const setTab = (t: Tab) =>
-    router.replace(t === "store" ? "/capabilities" : `/capabilities?tab=${t}`);
+    router.replace(t === "store" ? "/app/capabilities" : `/app/capabilities?tab=${t}`);
 
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [bundles, setBundles] = useState<CapabilityBundle[]>([]);
@@ -135,19 +135,13 @@ function Capabilities() {
   return (
     <>
       <PageHead
-        title="MCP"
-        // Signposts the three tabs rather than renaming them: connector,
-        // connection and bundle are genuinely different objects in the domain
-        // (a catalog entry, an authorized instance holding a credential, and
-        // stdio tools baked into the sandbox image), so collapsing them to one
-        // word would flatten a distinction the permission gate actually makes.
-        // What was missing was a sentence saying which is which.
-        sub="MCP tools your agents can call during a run. A Connection is a service the control plane calls on the agent's behalf, holding your credential outside the sandbox; a Bundle is tools packaged inside the sandbox image, with no credential at all. Connect once — every call still passes the permission gate. Attach ≠ allow."
+        title="Tools & MCP"
+        sub="Browse the catalog, manage external connections and review tool bundles installed in sandboxes."
       />
 
       <div className="tabs">
         <button className={`tab ${tab === "store" ? "active" : ""}`} onClick={() => setTab("store")}>
-          Store
+          Catalog
         </button>
         <button className={`tab ${tab === "bundles" ? "active" : ""}`} onClick={() => setTab("bundles")}>
           Bundles
@@ -269,13 +263,14 @@ function Store({
             <Search />
             <input
               className="inp"
+              aria-label="Search connectors"
               placeholder="Search connectors…"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
           </div>
           <button className="btn primary connector-add" type="button" onClick={onAddOwn}>
-            New Connector
+            New connector
           </button>
         </div>
         {categories.length > 0 && (
@@ -505,7 +500,7 @@ function BundlesTab({
       <div className="panel">
         {bundles.length === 0 ? (
           <div className="empty">
-            <div>No bundles yet — connecting from the Store registers one automatically.</div>
+            <div>No bundles yet. Connect a tool from the catalog to register one.</div>
           </div>
         ) : (
           <div className="rows">
@@ -545,19 +540,18 @@ function ToolConnections({
       <div className="panel">
         {connections.length === 0 ? (
           <div className="empty">
-            <div>No tool credentials yet — connect something from the Store.</div>
+            <div>No tool credentials yet. Choose a connector from the catalog to get started.</div>
           </div>
         ) : (
           <div className="rows">
             {connections.map((c) => (
               <div
                 key={c.id}
-                className="row"
-                style={{ gridTemplateColumns: "1fr auto auto", alignItems: "center" }}
+                className="row tool-connection"
               >
                 <span className="task">
                   {c.display_name}
-                  <span className="chips" style={{ display: "inline-flex", marginLeft: 8, verticalAlign: "middle" }}>
+                  <span className="chips">
                     <OwnerTag connection={c} meUserId={meUserId} />
                     {c.auth_kind === "oauth" ? (
                       <span className="chip">
@@ -1289,7 +1283,7 @@ function NewBundle({ onClose, onCreated }: { onClose: () => void; onCreated: () 
         tools inline, as above.
       </p>
       <p className="helper" style={{ marginTop: 0 }}>
-        For a remote server, use <Link href="/app/capabilities">the Store&apos;s Connect flow</Link>{" "}
+        For a remote server, use <Link href="/app/capabilities">the connector catalog</Link>{" "}
         instead — its tools are photographed into a per-connection snapshot, and an agent names it
         through a connection requirement.
       </p>

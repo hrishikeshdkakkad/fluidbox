@@ -20,6 +20,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+pub mod ticket_connection;
+
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
 pub struct RecipeRow {
     pub id: Uuid,

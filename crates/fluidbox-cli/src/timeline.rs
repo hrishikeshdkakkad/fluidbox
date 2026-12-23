@@ -44,6 +44,8 @@ pub struct Rendered {
 
 pub struct Timeline {
     verbose: bool,
+    /// Print the agent's messages whole: in a conversation they are the answer.
+    whole_messages: bool,
     /// tool_call_id → (tool, one-line summary), held until the decision lands.
     requested: HashMap<String, (String, String)>,
 }
@@ -123,8 +125,14 @@ impl Timeline {
     pub fn new(verbose: bool) -> Self {
         Self {
             verbose,
+            whole_messages: false,
             requested: HashMap::new(),
         }
+    }
+
+    pub fn with_whole_messages(mut self) -> Self {
+        self.whole_messages = true;
+        self
     }
 
     pub fn render(&mut self, ev: &Value) -> Rendered {
@@ -181,6 +189,13 @@ impl Timeline {
                     return out;
                 }
                 if s(d, "role") == "assistant" {
+                    if self.whole_messages {
+                        out.lines.push(String::new());
+                        out.lines
+                            .extend(text.trim().lines().map(|l| format!("  {}", l.trim_end())));
+                        out.lines.push(String::new());
+                        return out;
+                    }
                     let block = if self.verbose {
                         message_block(text, 200, 400)
                     } else {
