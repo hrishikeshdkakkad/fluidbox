@@ -135,10 +135,10 @@ web:
 # NOT optional here. With FLUIDBOX_REQUIRE_SSO=1 the facade answers
 # 503 tenant_llm_keys_required on every model call unless llm.keyMode is
 # "tenant", and per-tenant virtual keys are a Postgres-backed LiteLLM feature —
-# hence the database image variant and its OWN database.
+# hence its OWN database. Upgrading: docs/hosted/gcp-operations.md#litellm-upgrade.
 litellm:
   enabled: true
-  image: ghcr.io/berriai/litellm-database:main-stable
+  image: ghcr.io/berriai/litellm:v1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3
   # OpenAI, for the codex harness - from the OPTIONAL secret, so the gateway
   # starts whether or not the key has been provided yet
   # (scripts/cloud/gcp-secrets.sh adds it and restarts this Deployment).

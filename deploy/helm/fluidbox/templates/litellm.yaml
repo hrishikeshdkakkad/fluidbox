@@ -1,6 +1,8 @@
 {{- if .Values.litellm.enabled }}
-{{- if and .Values.litellm.database.enabled (not (contains "litellm-database" .Values.litellm.image)) }}
-{{- fail (printf "litellm.database.enabled needs the `litellm-database` image variant (got %q). Only that variant ships the prisma client that applies LiteLLM's schema; the plain image starts happily, serves happily, and has no key store at all — so llm.keyMode=\"tenant\" would fail at runtime with a 404 from /key/generate." .Values.litellm.image) }}
+{{- /* The gateway holds the real provider keys. A floating tag lets a new image
+       reach it on any pod restart with no commit to review or revert. */}}
+{{- if not (regexMatch "(@sha256:[0-9a-f]{64}|:(main-)?v?[0-9]+\\.[0-9]+\\.[0-9]+[^/]*)$" .Values.litellm.image) }}
+{{- fail (printf "litellm.image must be pinned to a digest or an exact version, not a floating tag (got %q)." .Values.litellm.image) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -60,9 +62,8 @@ spec:
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        # The upstream LiteLLM image declares a non-numeric root USER, so the
-        # kubelet can't verify non-root from runAsNonRoot alone — pin a numeric
-        # uid (the image runs fine as an arbitrary uid).
+        # Pin a numeric uid so the kubelet can verify runAsNonRoot whatever USER
+        # the image declares (it runs fine as an arbitrary uid).
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

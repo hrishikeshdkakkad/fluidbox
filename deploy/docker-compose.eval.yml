@@ -72,8 +72,8 @@ services:
       retries: 10
 
   litellm:
-    # Pinned family; only this container ever holds the real provider keys.
-    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-stable}
+    # Only this container ever holds the real provider keys, so it is pinned.
+    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3}
     command: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

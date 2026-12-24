@@ -157,7 +157,7 @@
             {{- fail "llm.keyMode=tenant requires llm.upstreamUrl or an enabled database-backed LiteLLM." }}
             {{- end }}
             {{- if and (not .Values.llm.upstreamUrl) .Values.litellm.enabled (not .Values.litellm.database.enabled) }}
-            {{- fail "llm.keyMode=\"tenant\" needs a DATABASE-BACKED LiteLLM: /key/generate is a Postgres-backed LiteLLM feature and 404s on the stateless bundled proxy. Set litellm.database.enabled=true with the litellm-database image, or point llm.upstreamUrl at a LiteLLM that already has its own database." }}
+            {{- fail "llm.keyMode=\"tenant\" needs a DATABASE-BACKED LiteLLM: /key/generate is a Postgres-backed LiteLLM feature and 404s on the stateless bundled proxy. Set litellm.database.enabled=true, or point llm.upstreamUrl at a LiteLLM that already has its own database." }}
             {{- end }}
             - { name: FLUIDBOX_LLM_KEY_MODE, value: "tenant" }
             {{- with .Values.llm.adminUrl }}

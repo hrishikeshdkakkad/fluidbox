@@ -313,7 +313,8 @@ web:
 # External LiteLLM is the documented production default — keep this off in prod.
 litellm:
   enabled: false
-  image: ghcr.io/berriai/litellm:main-stable
+  # Must be pinned: the chart refuses a floating tag (main-stable, latest).
+  image: ghcr.io/berriai/litellm:v1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3
   # Anthropic key for the gateway (from the existing Secret, referenced key).
   anthropicKeySecretKey: ANTHROPIC_API_KEY
   # OpenAI key for the gateway, same shape. Empty = not injected, and the
@@ -334,11 +335,7 @@ litellm:
   priorityClassName: ""
   # LiteLLM's own Postgres. REQUIRED for llm.keyMode "tenant": /key/generate is
   # a database-backed LiteLLM feature and simply 404s on a stateless proxy.
-  #
-  # Turning this on ALSO requires the `litellm-database` image variant rather
-  # than plain `litellm` — only that variant ships the prisma client that
-  # applies LiteLLM's schema at start. Setting the URL against the plain image
-  # produces a container that starts, serves, and silently has no key store.
+  # LiteLLM applies its own schema at start.
   database:
     enabled: false
 # External LiteLLM (production default): the facade upstream URL + master key.
