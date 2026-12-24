@@ -2,7 +2,9 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { sanitizeNext, SESSION_COOKIE } from "../lib/auth-gate";
 import { webMode } from "../lib/proxy-auth";
+import { SIGN_IN_OFFERED } from "../lib/site-sign-in";
 import LoginForm from "./login-form";
+import SignInClosed from "./sign-in-closed";
 
 // Evaluate per request (not at build): the mode is read from the runtime env,
 // exactly like the proxy route, so a build produced in one mode never bakes a
@@ -54,6 +56,8 @@ export default async function LoginPage({
   if (webMode(process.env.FLUIDBOX_WEB_MODE) === "admin") {
     redirect("/app");
   }
+  // Bookmarks and /app links still land here on a site with no control plane.
+  if (!SIGN_IN_OFFERED) return <SignInClosed />;
   const params = await searchParams;
   const next = sanitizeNext(params.next);
   const session = (await cookies()).get(SESSION_COOKIE)?.value;

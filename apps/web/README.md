@@ -11,6 +11,11 @@ The browser never holds credentials. All API traffic goes through the server-sid
 | `FLUIDBOX_API_URL` | where the control plane listens (default `http://127.0.0.1:8787`) |
 | `FLUIDBOX_ADMIN_TOKEN` | bearer token for `/v1`, injected server-side — must match the repo-root `.env` |
 
+`FLUIDBOX_SITE_SIGN_IN=off` is a **build-time** switch for publishing the website
+with no control plane behind it: it removes "Log In" from the public pages and
+makes `/login` say that sign-in is not open. `vercel.json` sets it for the hosted
+site. Remove it there when a hosted control plane exists again.
+
 `.env.local` is gitignored and **written for you by `just setup`** (run from the repo root), which keeps the token in sync with `.env`. If the dashboard suddenly 401s on everything, the token has drifted — re-run `just setup`, or `just doctor` to confirm.
 
 ## Developing

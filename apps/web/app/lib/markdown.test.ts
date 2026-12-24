@@ -27,6 +27,26 @@ describe("parseInline", () => {
     // "a * b * c" — the em pattern requires a non-space after the opener.
     expect(parseInline("a * b")).toEqual([{ kind: "text", text: "a * b" }]);
   });
+
+  it("parses a link whose text is code", () => {
+    expect(parseInline("so; [`just demo`](#no-key) works")).toEqual([
+      { kind: "text", text: "so; " },
+      { kind: "link", text: "just demo", href: "#no-key", children: [{ kind: "code", text: "just demo" }] },
+      { kind: "text", text: " works" },
+    ]);
+  });
+
+  it("parses a link or code inside bold", () => {
+    expect(parseInline("**[Index](/docs/api)** and **`x*y`**")).toEqual([
+      { kind: "strong", text: "Index", children: [{ kind: "link", text: "Index", href: "/docs/api" }] },
+      { kind: "text", text: " and " },
+      { kind: "strong", text: "x*y", children: [{ kind: "code", text: "x*y" }] },
+    ]);
+  });
+
+  it("keeps a link inside a code span literal", () => {
+    expect(parseInline("`[a](b)`")).toEqual([{ kind: "code", text: "[a](b)" }]);
+  });
 });
 
 describe("parseMarkdown", () => {

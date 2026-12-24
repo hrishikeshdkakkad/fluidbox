@@ -13,9 +13,9 @@
 export type Inline =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
-  | { kind: "strong"; text: string }
-  | { kind: "em"; text: string }
-  | { kind: "link"; text: string; href: string };
+  | { kind: "strong"; text: string; children?: Inline[] }
+  | { kind: "em"; text: string; children?: Inline[] }
+  | { kind: "link"; text: string; href: string; children?: Inline[] };
 
 export type Block =
   | { kind: "heading"; level: number; text: string; id: string }
@@ -40,39 +40,43 @@ export function slugify(text: string): string {
     .replace(/\s/g, "-");
 }
 
-/** Parse inline markdown: `code`, **strong**, *em*, [text](href). Code spans
- *  win over everything (their content is literal); the rest cannot nest. */
+const INLINE = new RegExp(
+  [
+    /`([^`]*)`/, // code
+    /\[((?:`[^`]*`|[^\]`])+)\]\(([^)\s]+)\)/, // [text](href)
+    /\*\*((?:`[^`]*`|[^*`])+)\*\*/, // **strong**
+    /\*((?:`[^`]*`|[^*`\s])(?:`[^`]*`|[^*`])*)\*/, // *em*
+  ]
+    .map((r) => r.source)
+    .join("|"),
+);
+
+/** Parse inline markdown: `code`, **strong**, *em*, [text](href). The leftmost
+ *  construct wins. Code is always literal; the others may hold more inline
+ *  markdown, which is then on `children` (`text` stays the plain reading). */
 export function parseInline(src: string): Inline[] {
   const out: Inline[] = [];
-  // Tokenize code spans first so `**not bold**` inside backticks stays literal.
-  const parts = src.split(/(`[^`]*`)/g);
-  for (const part of parts) {
-    if (part === "") continue;
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-      out.push({ kind: "code", text: part.slice(1, -1) });
-      continue;
+  let rest = src;
+  for (;;) {
+    const m = INLINE.exec(rest);
+    if (!m) {
+      if (rest) out.push({ kind: "text", text: rest });
+      return out;
     }
-    // Non-code text: links, then bold, then em.
-    let rest = part;
-    const pattern = /\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*/;
-    for (;;) {
-      const m = rest.match(pattern);
-      if (!m || m.index === undefined) {
-        if (rest) out.push({ kind: "text", text: rest });
-        break;
-      }
-      if (m.index > 0) out.push({ kind: "text", text: rest.slice(0, m.index) });
-      if (m[1] !== undefined && m[2] !== undefined) {
-        out.push({ kind: "link", text: m[1], href: m[2] });
-      } else if (m[3] !== undefined) {
-        out.push({ kind: "strong", text: m[3] });
-      } else if (m[4] !== undefined) {
-        out.push({ kind: "em", text: m[4] });
-      }
-      rest = rest.slice(m.index + m[0].length);
-    }
+    if (m.index > 0) out.push({ kind: "text", text: rest.slice(0, m.index) });
+    const [whole, code, label, href, strong, em] = m;
+    if (code !== undefined) out.push({ kind: "code", text: code });
+    else if (label !== undefined) out.push({ kind: "link", href, ...nested(label) });
+    else if (strong !== undefined) out.push({ kind: "strong", ...nested(strong) });
+    else out.push({ kind: "em", ...nested(em) });
+    rest = rest.slice(m.index + whole.length);
   }
-  return out;
+}
+
+function nested(src: string): { text: string; children?: Inline[] } {
+  const children = parseInline(src);
+  if (children.every((c) => c.kind === "text")) return { text: src };
+  return { text: children.map((c) => c.text).join(""), children };
 }
 
 function splitRow(line: string): string[] {

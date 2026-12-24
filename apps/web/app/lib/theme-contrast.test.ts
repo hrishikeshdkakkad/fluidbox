@@ -162,3 +162,21 @@ describe("the diff viewer is legible in both themes", () => {
     }
   }
 });
+
+// The film cover and the run-record cards stay dark in both themes, so their
+// text must use the --term-* scale. The --st-* inks are for the light page and
+// disappear here: "Watch the product film" once shipped at 1.03:1.
+describe("text on the always-dark marketing cards clears WCAG AA", () => {
+  const CARDS = {
+    "--term-film-cover": [".st-film-cover", ".st-film-len", ".st-film-error", ".ledger-title"],
+    "--term-bg": [".st-stage-head", ".st-stage-head .ttl", ".st-stage-sub", ".st-stage-label"],
+  } as const;
+  for (const [surface, selectors] of Object.entries(CARDS)) {
+    for (const selector of selectors) {
+      it(`${selector} on ${surface}`, () => {
+        const ink = parseColor(resolve(ruleDeclarations(globals, selector).color, LIGHT)).rgb;
+        expect(contrastRatio(ink, opaque(surface, LIGHT))).toBeGreaterThanOrEqual(AA_BODY);
+      });
+    }
+  }
+});
