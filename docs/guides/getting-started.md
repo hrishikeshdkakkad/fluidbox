@@ -107,7 +107,8 @@ One difference from `just setup`: a `.env` the quickstart creates points the
 control plane straight at Anthropic (`LLM_UPSTREAM_URL=https://api.anthropic.com`),
 which avoids pulling the 3 GB LiteLLM gateway image for a first run.
 That key enables Claude models in the Claude Agent SDK, fx and Pi.
-Add `OPENAI_API_KEY` on the server for Codex and for OpenAI models in fx and Pi. For per-tenant keys, switch `LLM_UPSTREAM_URL` back to `http://127.0.0.1:4000` and `./fluidbox up`
+Add `OPENAI_API_KEY` on the server for Codex and for OpenAI models in fx and Pi.
+Add `FIREWORKS_API_KEY` for open models in fx and Pi. For per-tenant keys, switch `LLM_UPSTREAM_URL` back to `http://127.0.0.1:4000` and `./fluidbox up`
 starts it.
 
 ## No key: the simulated demo

@@ -17,13 +17,18 @@ const manifest = { servers: [{
   tools: [{ name: "workspace_file_count", input_schema: { type: "object", properties: {} } }],
 }] };
 const task = "latest Rust release";
-const model = coding ? "gpt-5.4-mini" : "perplexity-search";
 
-const cases = ["allow", "deny"];
-if (coding === "pi") cases.push("turn limit");
-for (const decision of cases) {
+const cases = [["allow"], ["deny"]];
+// Fireworks model ids are paths, and its models stream their reasoning in a
+// field OpenAI does not use. It must stay out of the answer and the timeline.
+const REASONING = "PRIVATE_REASONING";
+if (coding) cases.push(["allow", "accounts/fireworks/models/glm-5p3-flash"]);
+if (coding === "pi") cases.push(["turn limit"]);
+for (const [decision, model = coding ? "gpt-5.4-mini" : "perplexity-search"] of cases) {
   const limited = decision === "turn limit";
-  test((coding || "Search SDK") + " " + decision, { timeout: 20000 }, async t => {
+  const fireworks = model.startsWith("accounts/fireworks/");
+  test((coding || "Search SDK") + " " + decision + " " + model, { timeout: 20000 }, async t => {
+    let events = "";
     let result;
     let turns = 0;
     let permissions = 0;
@@ -73,6 +78,10 @@ for (const decision of cases) {
           } }],
         } : { content: "Finished" };
         res.writeHead(200, { "content-type": "text/event-stream" });
+        if (fireworks) {
+          const thinking = { index: 0, delta: { reasoning_content: REASONING }, finish_reason: null };
+          res.write("data: " + JSON.stringify({ choices: [thinking] }) + "\n\n");
+        }
         const choice = { index: 0, delta, finish_reason: delta.tool_calls ? "tool_calls" : "stop" };
         res.write("data: " + JSON.stringify({ choices: [choice] }) + "\n\n");
         res.end('data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}\n\ndata: [DONE]\n\n');
@@ -88,6 +97,7 @@ for (const decision of cases) {
       } else {
         assert.equal(auth, "Bearer control");
         if (req.url.endsWith("/result")) result = body;
+        if (req.url.endsWith("/events")) events += data;
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(reply));
@@ -127,6 +137,7 @@ for (const decision of cases) {
     assert.equal(result?.outcome, failed ? "failed" : "completed", JSON.stringify(result));
     assert.equal(code, failed ? 1 : 0);
     if (coding) assert.equal(fs.existsSync("/workspace/" + decision), decision === "allow");
+    assert.ok(!events.includes(REASONING) && !result.summary.includes(REASONING));
     assert.match(result.summary, coding ? /Finished/ : failed ? /denied/ : /Release.*example.org.*Rust news/s);
   });
 }

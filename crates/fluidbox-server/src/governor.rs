@@ -1945,7 +1945,7 @@ mod tests {
             llm_upstream_url: String::new(),
             llm_upstream_key: String::new(),
             llm_upstream_is_anthropic: false,
-            secondary_provider_key: None,
+            provider_keys: Default::default(),
             llm_key_mode: crate::config::LlmKeyMode::Shared,
             llm_admin_url: String::new(),
             llm_tenant_models: Vec::new(),

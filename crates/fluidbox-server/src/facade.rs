@@ -18,6 +18,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::harness;
 use crate::ledger;
 use crate::llm_keys;
+use crate::model_catalog::Provider;
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -34,6 +35,7 @@ use uuid::Uuid;
 
 mod anthropic_chat;
 mod dialect;
+mod fireworks;
 mod reasoning;
 use dialect::*;
 use reasoning::pin_effort;
@@ -519,8 +521,8 @@ pub async fn messages(
         ));
     };
 
-    let claude = crate::model_catalog::uses_anthropic(&run_spec.harness, &run_spec.model);
-    let Some(route) = crate::model_catalog::route(&state.cfg, claude) else {
+    let provider = Provider::of(&run_spec.harness, &run_spec.model);
+    let Some(route) = crate::model_catalog::route(&state.cfg, provider) else {
         return Ok(dialect_error(
             dialect,
             StatusCode::BAD_GATEWAY,
@@ -616,7 +618,7 @@ pub async fn messages(
 
     let mut wire = dialect;
     let mut suffix = suffix;
-    if dialect == Dialect::Chat && claude {
+    if dialect == Dialect::Chat && provider == Provider::Anthropic {
         let Some(request) = anthropic_chat::request(&parsed, run_spec.reasoning_effort.as_deref())
         else {
             return Ok(dialect_error(
@@ -628,15 +630,12 @@ pub async fn messages(
         parsed = request;
         wire = Dialect::Anthropic;
         suffix = "v1/messages";
+    } else if dialect == Dialect::Chat && provider == Provider::Fireworks {
+        fireworks::prepare(&mut parsed, &run_spec, scope.tenant_id(), session_id);
     } else if dialect == Dialect::Chat {
         let level = run_spec.reasoning_effort.as_deref().unwrap_or("none");
         if level == "none" {
-            parsed["store"] = json!(false);
-            parsed["stream"] = json!(true);
-            parsed["stream_options"] = json!({"include_usage":true});
-            if run_spec.reasoning_effort.is_some() || run_spec.model.starts_with("gpt-5.6-") {
-                pin_effort(dialect, suffix, &mut parsed, level);
-            }
+            reasoning::plain_chat(&mut parsed, &run_spec);
         } else {
             let Some(request) = reasoning::request(&parsed, level) else {
                 return Ok(dialect_error(

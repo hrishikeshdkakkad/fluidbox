@@ -10,36 +10,94 @@ use tokio::sync::Mutex;
 
 pub const ANTHROPIC: &str = "https://api.anthropic.com";
 pub const OPENAI: &str = "https://api.openai.com";
+pub const FIREWORKS: &str = "https://api.fireworks.ai/inference";
 
-pub fn secondary_key(url: &str, mode: LlmKeyMode) -> Option<String> {
-    if mode != LlmKeyMode::Shared {
-        return None;
+/// Keys for the providers that are not the primary upstream. Direct mode only:
+/// behind LiteLLM the gateway holds every provider key, so these stay empty.
+#[derive(Debug, Clone, Default)]
+pub struct ProviderKeys {
+    /// OpenAI beside a direct Anthropic upstream, or the reverse.
+    pub secondary: Option<String>,
+    pub fireworks: Option<String>,
+}
+
+impl ProviderKeys {
+    pub fn from_env(url: &str, mode: LlmKeyMode) -> Self {
+        let secondary = match url.trim_end_matches('/') {
+            ANTHROPIC => "OPENAI_API_KEY",
+            OPENAI => "ANTHROPIC_API_KEY",
+            _ => return Self::default(),
+        };
+        if mode != LlmKeyMode::Shared {
+            return Self::default();
+        }
+        let get = |name| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+        Self {
+            secondary: get(secondary),
+            fireworks: get("FIREWORKS_API_KEY"),
+        }
     }
-    std::env::var(match url.trim_end_matches('/') {
-        ANTHROPIC => "OPENAI_API_KEY",
-        OPENAI => "ANTHROPIC_API_KEY",
-        _ => return None,
-    })
-    .ok()
-    .filter(|s| !s.trim().is_empty())
+}
+
+/// Who serves a model. fx and Pi can use all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Anthropic,
+    OpenAi,
+    Fireworks,
+}
+
+impl Provider {
+    /// Only the server-pinned model can select the tool runners' provider.
+    pub fn of(runtime: &str, model: &str) -> Self {
+        match runtime {
+            CLAUDE_AGENT_SDK => Self::Anthropic,
+            FX | PI if model.starts_with("claude-") => Self::Anthropic,
+            FX | PI if model.starts_with(harness::FIREWORKS_PREFIX) => Self::Fireworks,
+            _ => Self::OpenAi,
+        }
+    }
+
+    /// The provider behind one of `harness::models`' families.
+    pub fn of_family(family: &str) -> Self {
+        match family {
+            CLAUDE_AGENT_SDK => Self::Anthropic,
+            harness::FIREWORKS_FAMILY => Self::Fireworks,
+            _ => Self::OpenAi,
+        }
+    }
 }
 
 pub struct Route<'a> {
     pub url: &'a str,
     pub key: &'a str,
 }
-/// Only the server-pinned model can select the tool runners' provider.
-pub fn uses_anthropic(runtime: &str, model: &str) -> bool {
-    runtime == CLAUDE_AGENT_SDK || (matches!(runtime, FX | PI) && model.starts_with("claude-"))
-}
 
-pub fn route<'a>(cfg: &'a Config, claude: bool) -> Option<Route<'a>> {
+/// Where a provider's requests go. A direct upstream serves only its own
+/// models, so the others need their own key. Any other URL is a gateway that
+/// serves them all.
+pub fn route(cfg: &Config, provider: Provider) -> Option<Route<'_>> {
     let url = cfg.llm_upstream_url.trim_end_matches('/');
-    if (cfg.llm_upstream_is_anthropic && !claude) || (url == OPENAI && claude) {
-        return Some(Route {
-            url: if claude { ANTHROPIC } else { OPENAI },
-            key: cfg.secondary_provider_key.as_deref()?,
-        });
+    let other = if cfg.llm_upstream_is_anthropic {
+        Some((Provider::OpenAi, OPENAI))
+    } else if url == OPENAI {
+        Some((Provider::Anthropic, ANTHROPIC))
+    } else {
+        None
+    };
+    if let Some((secondary, secondary_url)) = other {
+        if provider == Provider::Fireworks {
+            return Some(Route {
+                url: FIREWORKS,
+                key: cfg.provider_keys.fireworks.as_deref()?,
+            });
+        }
+        if provider == secondary {
+            return Some(Route {
+                url: secondary_url,
+                key: cfg.provider_keys.secondary.as_deref()?,
+            });
+        }
     }
     Some(Route {
         url,
@@ -78,7 +136,11 @@ pub struct Catalog {
 
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 fn levels(runtime: &str, id: &str, entry: Option<&Entry>) -> Vec<&'static str> {
-    if uses_anthropic(runtime, id) {
+    let provider = Provider::of(runtime, id);
+    if provider == Provider::Fireworks {
+        return harness::fireworks_levels(id).to_vec();
+    }
+    if provider == Provider::Anthropic {
         if let Some(effort) = entry.and_then(|e| e.capabilities.get("effort")) {
             return CLAUDE_LEVELS
                 .into_iter()
@@ -155,12 +217,10 @@ fn build(
 ) -> Catalog {
     let primary = build_family(cfg, runtime, runtime, list, direct, source);
     if matches!(runtime, FX | PI) {
-        combine(
-            cfg,
-            runtime,
-            primary,
-            build_family(cfg, runtime, CLAUDE_AGENT_SDK, list, direct, source),
-        )
+        [CLAUDE_AGENT_SDK, harness::FIREWORKS_FAMILY]
+            .into_iter()
+            .map(|family| build_family(cfg, runtime, family, list, direct, source))
+            .fold(primary, |all, next| combine(cfg, runtime, all, next))
     } else {
         primary
     }
@@ -174,7 +234,14 @@ fn build_family(
     direct: bool,
     source: &'static str,
 ) -> Catalog {
-    if family != PERPLEXITY && route(cfg, family == CLAUDE_AGENT_SDK).is_none() {
+    let provider = Provider::of_family(family);
+    let upstream = route(cfg, provider);
+    // Many gateways have no Fireworks route, so offer its models only when the
+    // gateway lists them. A direct key is proof enough.
+    let unlisted = provider == Provider::Fireworks
+        && list.is_none()
+        && upstream.as_ref().is_some_and(|r| r.url != FIREWORKS);
+    if family != PERPLEXITY && (upstream.is_none() || unlisted) {
         return Catalog {
             source: "unavailable",
             ..Default::default()
@@ -265,6 +332,7 @@ fn build_family(
 pub struct Cache {
     anthropic: Mutex<Option<Snapshot>>,
     openai: Mutex<Option<Snapshot>>,
+    fireworks: Mutex<Option<Snapshot>>,
     gateway: Mutex<Option<Snapshot>>,
 }
 struct Snapshot {
@@ -360,28 +428,30 @@ pub async fn for_runtime(state: &AppState, id: &str) -> Catalog {
         );
     }
     if matches!(id, FX | PI) {
-        let (openai, claude) = tokio::join!(
+        let (openai, claude, fireworks) = tokio::join!(
             discover_family(state, id, id),
-            discover_family(state, id, CLAUDE_AGENT_SDK)
+            discover_family(state, id, CLAUDE_AGENT_SDK),
+            discover_family(state, id, harness::FIREWORKS_FAMILY)
         );
-        return combine(cfg, id, openai, claude);
+        return combine(cfg, id, combine(cfg, id, openai, claude), fireworks);
     }
     discover_family(state, id, id).await
 }
 
 async fn discover_family(state: &AppState, id: &str, family: &str) -> Catalog {
     let cfg = &state.cfg;
-    let Some(route) = route(cfg, family == CLAUDE_AGENT_SDK) else {
+    let Some(route) = route(cfg, Provider::of_family(family)) else {
         return Catalog {
             source: "unavailable",
             ..Default::default()
         };
     };
-    let direct = matches!(route.url, ANTHROPIC | OPENAI);
+    let direct = matches!(route.url, ANTHROPIC | OPENAI | FIREWORKS);
     let cache = &state.catalog;
     let mut slot = match route.url {
         ANTHROPIC => &cache.anthropic,
         OPENAI => &cache.openai,
+        FIREWORKS => &cache.fireworks,
         _ => &cache.gateway,
     }
     .lock()
@@ -545,18 +615,17 @@ mod tests {
             cfg.llm_upstream_key = "primary".into();
             for id in [FX, PI] {
                 let catalog = build(&cfg, id, None, false, "configured");
-                assert!(catalog
-                    .models
-                    .iter()
-                    .all(|m| uses_anthropic(id, &m.id) == (url == ANTHROPIC)));
+                assert!(catalog.models.iter().all(|m| (Provider::of(id, &m.id)
+                    == Provider::Anthropic)
+                    == (url == ANTHROPIC)));
                 assert_eq!(catalog.models.len(), 3);
             }
-            cfg.secondary_provider_key = Some("secondary".into());
+            cfg.provider_keys.secondary = Some("secondary".into());
             for id in [FX, PI] {
                 for (model, expected) in
                     [("claude-sonnet-4-6", ANTHROPIC), ("gpt-5.4-mini", OPENAI)]
                 {
-                    let r = route(&cfg, uses_anthropic(id, model)).unwrap();
+                    let r = route(&cfg, Provider::of(id, model)).unwrap();
                     assert_eq!(r.url, expected);
                     assert_eq!(
                         r.key,
@@ -603,11 +672,11 @@ mod tests {
         cfg.llm_upstream_url = ANTHROPIC.into();
         cfg.llm_upstream_is_anthropic = true;
         cfg.llm_upstream_key = "a".into();
-        assert!(route(&cfg, false).is_none());
-        cfg.secondary_provider_key = Some("b".into());
-        assert_eq!(route(&cfg, true).unwrap().key, "a");
+        assert!(route(&cfg, Provider::OpenAi).is_none());
+        cfg.provider_keys.secondary = Some("b".into());
+        assert_eq!(route(&cfg, Provider::Anthropic).unwrap().key, "a");
         for id in [CODEX, PI, FX] {
-            let r = route(&cfg, uses_anthropic(id, "gpt-5.4")).unwrap();
+            let r = route(&cfg, Provider::of(id, "gpt-5.4")).unwrap();
             assert_eq!((r.url, r.key), (OPENAI, "b"));
         }
         let mut cfg = test_cfg();
@@ -617,5 +686,81 @@ mod tests {
         let catalog = build(&cfg, FX, Some(&list), false, "provider");
         assert_eq!(catalog.models.len(), 1);
         assert_eq!(catalog.default_model.as_deref(), Some("gpt-5.4"));
+    }
+
+    const GLM: &str = "accounts/fireworks/models/glm-5p3-flash";
+    const DEEPSEEK: &str = "accounts/fireworks/models/deepseek-v4p1-flash";
+
+    #[test]
+    fn fireworks_is_a_third_direct_provider_with_its_own_key() {
+        for (url, is_anthropic) in [(ANTHROPIC, true), (OPENAI, false)] {
+            let mut cfg = test_cfg();
+            cfg.llm_upstream_url = url.into();
+            cfg.llm_upstream_is_anthropic = is_anthropic;
+            cfg.llm_upstream_key = "primary".into();
+            cfg.provider_keys.secondary = Some("secondary".into());
+            // Without its key nothing is offered and nothing can be routed.
+            assert!(route(&cfg, Provider::Fireworks).is_none());
+            assert!(!build(&cfg, PI, None, true, "fallback")
+                .models
+                .iter()
+                .any(|m| m.id == GLM));
+            cfg.provider_keys.fireworks = Some("fireworks".into());
+            for id in [FX, PI] {
+                let r = route(&cfg, Provider::of(id, GLM)).unwrap();
+                assert_eq!((r.url, r.key), (FIREWORKS, "fireworks"));
+                let catalog = build(&cfg, id, None, true, "fallback");
+                assert!(catalog.resolve(id, Some(GLM), None, None).is_ok());
+                // Adding a provider does not change what an agent runs by default.
+                assert_eq!(catalog.default_model.as_deref(), Some("gpt-5.4-mini"));
+            }
+            // The single-vendor harnesses never see it.
+            for id in [CLAUDE_AGENT_SDK, CODEX] {
+                assert_ne!(Provider::of(id, GLM), Provider::Fireworks);
+                assert!(build(&cfg, id, None, true, "fallback")
+                    .resolve(id, Some(GLM), None, None)
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_gateway_offers_fireworks_only_when_it_lists_it() {
+        let cfg = test_cfg();
+        let offered = |list: Option<&Listing>| {
+            build(&cfg, FX, list, false, "provider")
+                .models
+                .iter()
+                .any(|m| m.id == GLM)
+        };
+        assert!(!offered(None));
+        let list = |id: &str| -> Listing {
+            serde_json::from_value(json!({"data":[{"id":"gpt-5*"},{"id":id}]})).unwrap()
+        };
+        assert!(!offered(Some(&list("claude-*"))));
+        assert!(offered(Some(&list("accounts/fireworks/models/*"))));
+    }
+
+    #[test]
+    fn fireworks_effort_levels_are_only_the_documented_ones() {
+        let mut cfg = test_cfg();
+        cfg.llm_upstream_is_anthropic = true;
+        cfg.provider_keys.fireworks = Some("key".into());
+        let catalog = build(&cfg, PI, None, true, "fallback");
+        assert!(catalog
+            .resolve(PI, Some(DEEPSEEK), Some("max"), None)
+            .is_ok());
+        assert!(catalog
+            .resolve(PI, Some(DEEPSEEK), Some("medium"), None)
+            .is_err());
+        assert!(catalog.resolve(PI, Some(GLM), Some("none"), None).is_err());
+    }
+
+    /// A model without a price has no working dollar budget.
+    #[test]
+    fn every_offered_fireworks_model_has_a_price() {
+        for m in harness::models(harness::FIREWORKS_FAMILY) {
+            assert!(fluidbox_core::usage::price_for(m.id).is_some(), "{}", m.id);
+        }
     }
 }

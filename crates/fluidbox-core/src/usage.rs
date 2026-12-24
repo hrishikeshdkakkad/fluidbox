@@ -60,6 +60,23 @@ pub fn price_for(model: &str) -> Option<ModelPrice> {
     if matches("claude-sonnet-4-6") || matches("claude-sonnet-4.6") {
         return Some(anthropic(3.0, 15.0));
     }
+    // Fireworks: standard serverless rates, no cache-write charge. Exact ids
+    // only: its fast, US and dated variants have other prices.
+    // https://docs.fireworks.ai/serverless/pricing
+    for (name, input, cached, output) in [
+        ("glm-5p3-flash", 0.15, 0.03, 0.5),
+        ("deepseek-v4p1-flash", 0.3, 0.006, 1.2),
+        ("kimi-k3p1-pro", 2.0, 0.2, 10.0),
+    ] {
+        if m.strip_prefix("accounts/fireworks/models/") == Some(name) {
+            return Some(ModelPrice {
+                input_per_mtok: input,
+                cached_input_per_mtok: cached,
+                output_per_mtok: output,
+                cache_write_per_mtok: 0.0,
+            });
+        }
+    }
     for (name, input, output) in [
         ("gpt-5.4-mini", 0.75, 4.5),
         ("gpt-5.4", 2.5, 15.0),
@@ -157,6 +174,26 @@ mod tests {
         let mini = price_for("gpt-5.4-mini").unwrap();
         let big = price_for("gpt-5.6-sol").unwrap();
         assert!(mini.input_per_mtok < big.input_per_mtok);
+    }
+
+    #[test]
+    fn fireworks_models_have_their_own_cached_price() {
+        let u = UsageDelta {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_read_tokens: 1_000_000,
+            cache_write_tokens: 0,
+        };
+        for (name, expected) in [
+            ("glm-5p3-flash", 0.68),
+            ("deepseek-v4p1-flash", 1.506),
+            ("kimi-k3p1-pro", 12.2),
+        ] {
+            let id = format!("accounts/fireworks/models/{name}");
+            assert!((estimate_cost_usd(&id, &u).unwrap() - expected).abs() < 1e-9);
+        }
+        // A differently priced variant must not borrow a cheaper price.
+        assert!(price_for("accounts/fireworks/models/deepseek-v4p1-flash-1017-us").is_none());
     }
 
     #[test]

@@ -326,6 +326,11 @@ litellm:
   # OPTIONAL secret (externalSecrets.optionalData) so a key that has not been
   # provided yet is a skipped env, never a pod that cannot start.
   openaiKeySecretName: ""
+  # Fireworks key for open models in fx and Pi, same shape. Empty = neither the
+  # key nor its route is rendered. In tenant key mode also add the model ids
+  # (accounts/fireworks/models/...) to llm.tenant.models.
+  fireworksKeySecretKey: ""
+  fireworksKeySecretName: ""
   resources:
     requests: { cpu: "250m", memory: "512Mi" }
     limits: { cpu: "1", memory: "1Gi" }

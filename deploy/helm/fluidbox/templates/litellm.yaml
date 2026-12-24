@@ -22,6 +22,12 @@ data:
         litellm_params:
           model: "openai/gpt-5*"
           api_key: os.environ/OPENAI_API_KEY
+      {{- if .Values.litellm.fireworksKeySecretKey }}
+      - model_name: "accounts/fireworks/models/*"
+        litellm_params:
+          model: "fireworks_ai/accounts/fireworks/models/*"
+          api_key: os.environ/FIREWORKS_API_KEY
+      {{- end }}
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
     litellm_settings:
@@ -95,6 +101,10 @@ spec:
                    needs a restart of this Deployment (env is read at start). */}}
             - name: OPENAI_API_KEY
               valueFrom: { secretKeyRef: { name: {{ .Values.litellm.openaiKeySecretName | default .Values.existingSecret | quote }}, key: {{ .Values.litellm.openaiKeySecretKey | quote }}, optional: true } }
+            {{- end }}
+            {{- if .Values.litellm.fireworksKeySecretKey }}
+            - name: FIREWORKS_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.litellm.fireworksKeySecretName | default .Values.existingSecret | quote }}, key: {{ .Values.litellm.fireworksKeySecretKey | quote }}, optional: true } }
             {{- end }}
             {{- if .Values.litellm.database.enabled }}
             {{- /* LiteLLM's OWN database, never fluidbox's: LiteLLM applies its

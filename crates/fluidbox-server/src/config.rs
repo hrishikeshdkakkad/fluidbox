@@ -280,7 +280,7 @@ pub struct Config {
     pub llm_upstream_url: String,
     pub llm_upstream_key: String,
     pub llm_upstream_is_anthropic: bool,
-    pub secondary_provider_key: Option<String>,
+    pub provider_keys: crate::model_catalog::ProviderKeys,
     /// Tenant mode confines the master key to provisioning.
     pub llm_key_mode: LlmKeyMode,
     /// LiteLLM ADMIN base URL for virtual-key provisioning (`/key/generate`,
@@ -626,7 +626,7 @@ impl Config {
             perplexity_api_key: get("PERPLEXITY_API_KEY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            secondary_provider_key: crate::model_catalog::secondary_key(&upstream, llm_key_mode),
+            provider_keys: crate::model_catalog::ProviderKeys::from_env(&upstream, llm_key_mode),
             llm_upstream_url: upstream,
             llm_upstream_key: upstream_key,
             llm_upstream_is_anthropic: is_anthropic,

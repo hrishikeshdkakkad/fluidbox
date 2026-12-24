@@ -269,6 +269,14 @@ grep -qF 'allowPrivilegeEscalation: false' <<<"$psa" \
 grep -qF 'capabilities: { drop: ["ALL"] }' <<<"$psa" \
   || fail "the litellm container must drop ALL capabilities (PSA restricted)"
 
+# Fireworks: no key means no route either, or the catalog would offer models the
+# gateway cannot serve. `psa` above is the render without one.
+! grep -qi 'fireworks' <<<"$psa" || fail "a gateway without a Fireworks key must not route to it"
+fw="$(render --set litellm.enabled=true --set litellm.fireworksKeySecretKey=FIREWORKS_API_KEY -s templates/litellm.yaml)"
+grep -qF 'model: "fireworks_ai/accounts/fireworks/models/*"' <<<"$fw" \
+  || fail "litellm.fireworksKeySecretKey must add the Fireworks route"
+grep -qF -- '- name: FIREWORKS_API_KEY' <<<"$fw" || fail "the Fireworks key did not reach the gateway"
+
 # The migration Job must run as the SERVER's ServiceAccount. As `default` it has
 # no RBAC and emits a stream of "pods is forbidden" warnings that read like a
 # broken deployment.

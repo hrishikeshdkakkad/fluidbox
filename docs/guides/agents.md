@@ -27,7 +27,21 @@ On an existing agent, omit `reasoning_effort` to keep its value for the same run
 
 In shared mode the server queries `/v1/models` and caches the result for five minutes. It filters the returned IDs to compatible models with usage estimates. Anthropic supplies effort flags. OpenAI levels depend on the model and runner. Direct mode requires the matching provider key. To use both, set `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` on the server and use either direct provider origin for `LLM_UPSTREAM_URL`. Tenant mode uses the configured LiteLLM allowlist without issuing credentials during discovery. If a lookup fails, the server keeps the last list it received. With no earlier list it uses the configured catalog and reports `model_source: fallback`.
 
-fx and Pi support both Anthropic and OpenAI. Choose the model under the desired runtime in the dashboard, or send a request like `{"name":"reviewer","harness":"pi","model":"claude-sonnet-4-6","reasoning_effort":"medium"}` to `POST /v1/agents`. Use `"harness":"fx"` for fx. A Claude model uses Anthropic Messages. Omit effort on models such as Haiku 4.5. For OpenAI models, `none` uses Chat Completions and higher levels require Responses support.
+fx and Pi support Anthropic, OpenAI and Fireworks. Choose the model under the desired runtime in the dashboard, or send a request like `{"name":"reviewer","harness":"pi","model":"claude-sonnet-4-6","reasoning_effort":"medium"}` to `POST /v1/agents`. Use `"harness":"fx"` for fx. A Claude model uses Anthropic Messages. Omit effort on models such as Haiku 4.5. For OpenAI models, `none` uses Chat Completions and higher levels require Responses support.
+
+#### Open models on Fireworks
+
+Set `FIREWORKS_API_KEY` to offer open models in fx and Pi:
+
+| Model | ID |
+| --- | --- |
+| GLM 5.3 Flash | `accounts/fireworks/models/glm-5p3-flash` |
+| DeepSeek V4.1 Flash | `accounts/fireworks/models/deepseek-v4p1-flash` |
+| Kimi K3.1 Pro | `accounts/fireworks/models/kimi-k3p1-pro` |
+
+Set the key on the server in direct mode, or on the LiteLLM gateway otherwise. A gateway offers these models only when it has a route for them, as the bundled configuration does. With tenant keys, also add the IDs to `FLUIDBOX_LLM_TENANT_MODELS`. The key adds models beside Anthropic or OpenAI and cannot be the only one.
+
+Only DeepSeek has an effort setting: `none` (the default), `low`, `high` or `max`. The other two reason at Fireworks' default. Costs use the [standard serverless prices](https://docs.fireworks.ai/serverless/pricing), including cached input. Fireworks caches prompts automatically. FluidBox keeps each organization's cache separate.
 
 Both runtimes prefer their configured default when available. With only Anthropic configured, each falls back to the first available Claude model. The Claude Agent SDK remains Anthropic-only and Codex remains OpenAI-only.
 

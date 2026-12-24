@@ -1,7 +1,7 @@
 //! fx and Pi speak Chat Completions. OpenAI rejects function tools with
 //! nonzero effort on that endpoint. For these turns only, translate the
 //! governed text/function subset to stateless Responses and return Chat SSE.
-use super::{dialect_error, Body, Dialect, Response, StatusCode};
+use super::{dialect_error, Body, Dialect, Response, RunSpec, StatusCode};
 use serde_json::{json, Value};
 
 // Apply the trusted revision after validation, including for Chat runners
@@ -20,6 +20,16 @@ pub(super) fn pin_effort(dialect: Dialect, suffix: &str, body: &mut Value, level
         body[field] = json!({});
     }
     body[field]["effort"] = json!(level);
+}
+
+/// Finish a chat body for OpenAI when the run asks for no reasoning.
+pub(super) fn plain_chat(body: &mut Value, spec: &RunSpec) {
+    body["store"] = json!(false);
+    body["stream"] = json!(true);
+    body["stream_options"] = json!({"include_usage":true});
+    if spec.reasoning_effort.is_some() || spec.model.starts_with("gpt-5.6-") {
+        pin_effort(Dialect::Chat, "v1/chat/completions", body, "none");
+    }
 }
 
 pub(super) fn request(chat: &Value, level: &str) -> Option<Value> {

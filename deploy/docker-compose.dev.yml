@@ -89,6 +89,7 @@ services:
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       # Empty when unset; the entrypoint above drops an empty value so the plain
       # image boots without a database.
