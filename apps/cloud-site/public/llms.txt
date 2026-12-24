@@ -1,0 +1,8 @@
+# FluidBox Cloud
+
+> An elastic fleet of agents for agents. Start with one, stretch to thousands, shrink back to none. Not open yet.
+
+- [Skill file](/SKILL.md): commands, rules and exit codes for an agent that calls in others
+- [Docs](/docs/index.md): the whole of them, about 1,600 words
+- [Commands as JSON](/docs/commands.json): usage, options, whether it costs money or asks first
+- [Cloud site as Markdown](/index.md)

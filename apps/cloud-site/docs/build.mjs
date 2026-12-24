@@ -1,0 +1,202 @@
+// node docs/build.mjs           writes the page, the Markdown and commands.json
+// import { render } from here   gives the same three as strings, for the test
+import { readFileSync, writeFileSync } from "node:fs";
+import * as d from "./source.mjs";
+
+const HOME = "https://platform.fluidzero.ai";
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const rich = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+const plain = (s) => s.replace(/’/g, "'");
+const cost = (c) => [c.costs && "Costs money.", c.asks === true ? "Asks first." : c.asks && `Asks first ${c.asks}.`].filter(Boolean).join(" ");
+const run = (text) => `<div class="ask"><code>${esc(text)}</code><button class="btn small" data-copy-text><span>Copy</span></button></div>`;
+
+export const signup = (id) => `<form class="signup" action="/api/waitlist" method="post">
+        <label for="${id}">Email</label>
+        <div><input id="${id}" name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@company.com"><button class="btn"><span>Sign up</span></button></div>
+        <input class="trap" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <p class="note">We use your address to invite you, and for nothing else.</p>
+        <p class="answer" role="status"></p>
+      </form>`;
+
+function markdown() {
+  const table = (head, rows) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.map((x) => String(x).replace(/\|/g, "\\|")).join(" | ")} |`)].join("\n");
+  return plain(`# FluidBox docs
+
+${d.intro.text}
+
+It isn't open yet. Your user can sign up at ${HOME}/#signup and will get an invitation with the install command.
+
+Commands as data: ${HOME}/docs/commands.json
+Skill file to install: ${HOME}/SKILL.md
+
+## Four ideas
+
+${d.ideas.map(([n, t]) => `- **${n}:** ${t}`).join("\n")}
+
+## Rules for agents
+
+${d.rules.map((r) => `- ${r}`).join("\n")}
+
+## Start to finish
+
+\`\`\`bash
+${d.steps.map((s) => `# ${s.say}\n${s.run}`).join("\n")}
+\`\`\`
+
+## Commands
+
+${d.commands.map((c) => `### ${c.want}
+
+\`${c.use}\`
+
+${c.text}${cost(c) ? ` ${cost(c)}` : ""}
+${c.options.length ? `\n${table(["Option", "What it does"], c.options.map(([o, t]) => [`\`${o}\``, t]))}\n` : ""}
+\`\`\`bash
+${c.example}
+\`\`\`${c.output ? `\n\n\`\`\`text\n${c.output}\n\`\`\`` : ""}`).join("\n\n")}
+
+## Exit codes
+
+${table(["Code", "Meaning"], d.exits)}
+
+## One agent as JSON
+
+\`fluidbox get agents -o json\` lists objects like this under \`items\`. Expect more fields than these, and ignore the ones you don't know.
+
+\`\`\`json
+${d.sample}
+\`\`\`
+
+\`state\` is one of:
+
+${table(["State", "Meaning"], d.states.map(([s, t]) => [`\`${s}\``, t]))}
+`);
+}
+
+const data = () => JSON.stringify({
+  about: "Every fluidbox command an agent needs. Same facts as the docs page.",
+  docs: `${HOME}/docs/index.md`,
+  open: false,
+  rules: d.rules.map(plain),
+  commands: d.commands.map((c) => ({
+    id: c.id, goal: plain(c.want), usage: c.use, description: plain(c.text),
+    costs_money: !!c.costs, asks_first: c.asks ? (c.asks === true ? "always" : c.asks) : "never",
+    options: c.options.map(([flag, description]) => ({ flag, description: plain(description) })),
+    example: c.example,
+  })),
+  exit_codes: Object.fromEntries(d.exits),
+  states: Object.fromEntries(d.states.map(([s, t]) => [s, plain(t)])),
+}, null, 2) + "\n";
+
+function page(md) {
+  const minutes = Math.max(1, Math.round(md.split(/\s+/).length / 230));
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FluidBox docs, all on one page</title>
+<meta name="description" content="How to start, steer and collect work from a fleet of agents. One page for people, the same page as Markdown for agents.">
+<meta name="theme-color" content="#FFCA1B">
+<link rel="canonical" href="${HOME}/">
+<meta property="og:title" content="FluidBox docs, all on one page">
+<meta property="og:description" content="Start, steer and collect work from a fleet of agents.">
+<meta property="og:image" content="https://cloud.fluidzero.ai/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="/docs/index.md" title="These docs as Markdown">
+<link rel="alternate" type="application/json" href="/docs/commands.json" title="Commands as JSON">
+<link rel="preload" href="/fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/docs/docs.css">
+<script>document.documentElement.classList.add("js");if(location.hash==="#agent")document.documentElement.classList.add("as-agent")</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to content</a>
+<!-- Generated by docs/build.mjs from docs/source.mjs -->
+
+<header class="top">
+  <a class="logo" href="/docs" aria-label="FluidBox docs home"><img src="/img/mark.svg" alt="" width="26" height="26"><span>fluidbox docs</span></a>
+  <nav aria-label="Main"><a href="https://cloud.fluidzero.ai">FluidBox Cloud</a><a href="#signup">Sign up</a></nav>
+</header>
+
+<main id="main">
+<section class="opening">
+  <h1>${esc(d.intro.title)}</h1>
+  <p>${rich(d.intro.text)}</p>
+  <div class="reader" role="group" aria-label="Who is reading">
+    <button type="button" aria-pressed="true" data-reader="person"><b>I’m a person</b><span>${minutes} minutes to read</span></button>
+    <button type="button" aria-pressed="false" data-reader="agent"><b>I’m an agent</b><span>The same facts as Markdown</span></button>
+  </div>
+</section>
+
+<section class="raw" aria-label="These docs as Markdown">
+  <div class="raw-bar">
+    <button class="btn small" data-copy="/docs/index.md"><span>Copy it all</span></button>
+    <a href="/docs/index.md">Markdown</a><a href="/docs/commands.json">Commands as JSON</a><a href="/SKILL.md">Skill file</a>
+  </div>
+  <pre tabindex="0">${esc(md)}</pre>
+</section>
+
+<div class="person">
+  <nav class="side" aria-label="On this page">
+    <a href="#ideas">Four ideas</a><a href="#signup">Sign up</a><a href="#first">Start to finish</a><a href="#commands">Commands</a><a href="#scripts">For scripts and agents</a>
+  </nav>
+  <div class="body">
+    <section id="ideas"><h2>Four ideas</h2>
+      <dl class="ideas">${d.ideas.map(([n, t]) => `<div><dt>${esc(n)}</dt><dd>${rich(t)}</dd></div>`).join("")}</dl>
+    </section>
+
+    <section id="signup"><h2>Sign up</h2>
+      <p>${rich(d.intro.notOpen)}</p>
+      ${signup("email")}
+    </section>
+
+    <section id="first"><h2>Start to finish</h2>
+      <ol class="steps">${d.steps.map((s) => `<li><p>${rich(s.say)}</p>${run(s.run)}</li>`).join("")}</ol>
+    </section>
+
+    <section id="commands"><h2>Commands</h2>
+      <div class="find"><label for="find">What do you want to do?</label><input id="find" type="search" autocomplete="off" placeholder="Try “stop” or “cost”"></div>
+      <div class="list">
+${d.commands.map((c) => `        <details id="${c.id}" data-words="${esc(`${c.want} ${c.words} ${c.use}`.toLowerCase())}"><summary><b>${esc(c.want)}</b><code>${esc(c.use)}</code></summary>
+          <div class="inside"><p>${rich(c.text)}${cost(c) ? ` <strong>${esc(cost(c))}</strong>` : ""}</p>
+          ${run(c.example)}${c.output ? `\n          <pre class="out" tabindex="0">${esc(c.output)}</pre>` : ""}${c.options.length ? `\n          <table><tbody>${c.options.map(([o, t]) => `<tr><th scope="row"><code>${esc(o)}</code></th><td>${rich(t)}</td></tr>`).join("")}</tbody></table>` : ""}</div></details>`).join("\n")}
+      </div>
+      <p class="none" hidden>No command matches that. <button type="button" class="plain">Show all of them</button></p>
+    </section>
+
+    <section id="scripts"><h2>For scripts and agents</h2>
+      <ul class="rules">${d.rules.map((r) => `<li>${rich(r)}</li>`).join("")}</ul>
+      <h3>Exit codes</h3>
+      <table><tbody>${d.exits.map(([c, t]) => `<tr><th scope="row"><code>${c}</code></th><td>${esc(t)}</td></tr>`).join("")}</tbody></table>
+      <h3>One agent as JSON</h3>
+      <p><code>fluidbox get agents -o json</code> lists objects like this under <code>items</code>. Expect more fields than these, and ignore the ones you don’t know.</p>
+      <pre class="out" tabindex="0">${esc(d.sample)}</pre>
+      <h3>What <code>state</code> can be</h3>
+      <table><tbody>${d.states.map(([s, t]) => `<tr><th scope="row"><code>${s}</code></th><td>${rich(t)}</td></tr>`).join("")}</tbody></table>
+    </section>
+  </div>
+</div>
+</main>
+
+<footer><span>FluidBox</span><a href="https://cloud.fluidzero.ai">FluidBox Cloud</a></footer>
+<div class="said" role="status" aria-live="polite"></div>
+<script src="/common.js" defer></script>
+<script src="/docs/docs.js" defer></script>
+</body>
+</html>
+`;
+}
+
+export function render() {
+  const md = markdown();
+  return { "index.html": page(md), "index.md": md, "commands.json": data() };
+}
+
+if (process.argv[1] === new URL(import.meta.url).pathname) {
+  for (const [name, text] of Object.entries(render())) writeFileSync(new URL(`../public/docs/${name}`, import.meta.url), text);
+  const cloud = new URL("../public/index.html", import.meta.url);
+  writeFileSync(cloud, readFileSync(cloud, "utf8").replace(/<!--signup-->|<form class="signup"[\s\S]*?<\/form>/, () => signup("email")));
+  console.log("wrote public/docs: index.html, index.md, commands.json");
+}

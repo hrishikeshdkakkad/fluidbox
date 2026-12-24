@@ -1,0 +1,355 @@
+{
+  "about": "Every fluidbox command an agent needs. Same facts as the docs page.",
+  "docs": "https://platform.fluidzero.ai/docs/index.md",
+  "open": false,
+  "rules": [
+    "Ask your user before you start anything, and set `--budget`. Starting costs money.",
+    "Pass `--yes` once they agree. With no terminal, a command that needs a yes stops and says so. It never waits.",
+    "Use `-o json` for data. Data goes to stdout and remarks go to stderr.",
+    "Use names, not ids. A name always means the same agent.",
+    "If a start says it may have started, run `fluidbox get agents` before you try again.",
+    "One word is never taken as a task. For a task that is one word, write `fluidbox -- summarize`."
+  ],
+  "commands": [
+    {
+      "id": "start",
+      "goal": "Give one agent a job",
+      "usage": "fluidbox \"TASK\"",
+      "description": "Shows who will do it and what it may cost, asks, then follows the work to its end. Press Ctrl-C to stop watching. The agent keeps going.",
+      "costs_money": true,
+      "asks_first": "always",
+      "options": [
+        {
+          "flag": "-a, --agent NAME",
+          "description": "Who does the job"
+        },
+        {
+          "flag": "--budget USD",
+          "description": "The most it may spend"
+        },
+        {
+          "flag": "--name NAME",
+          "description": "What to call it. Taken from the task if you leave it out"
+        },
+        {
+          "flag": "-l, --label KEY=VALUE",
+          "description": "A label to find it by later. Repeat for more"
+        },
+        {
+          "flag": "--repo REPO",
+          "description": "Code to work on: owner/name or a URL"
+        },
+        {
+          "flag": "--detach",
+          "description": "Start it and return at once"
+        },
+        {
+          "flag": "-y, --yes",
+          "description": "Start without asking"
+        }
+      ],
+      "example": "fluidbox \"Summarize the June tickets\" --budget 5"
+    },
+    {
+      "id": "swarm",
+      "goal": "Start a swarm",
+      "usage": "fluidbox swarm \"TASK\"",
+      "description": "A lead agent splits the job and calls in others to do the parts. You don't choose how many.",
+      "costs_money": true,
+      "asks_first": "always",
+      "options": [
+        {
+          "flag": "--budget USD",
+          "description": "The most it may spend"
+        },
+        {
+          "flag": "--name NAME",
+          "description": "What to call it. Taken from the task if you leave it out"
+        },
+        {
+          "flag": "-l, --label KEY=VALUE",
+          "description": "A label to find it by later. Repeat for more"
+        },
+        {
+          "flag": "--repo REPO",
+          "description": "Code to work on: owner/name or a URL"
+        },
+        {
+          "flag": "--detach",
+          "description": "Start it and return at once"
+        },
+        {
+          "flag": "-y, --yes",
+          "description": "Start without asking"
+        },
+        {
+          "flag": "--lead NAME",
+          "description": "Choose the lead yourself"
+        },
+        {
+          "flag": "--with NAMES",
+          "description": "Choose who works, separated by commas"
+        }
+      ],
+      "example": "fluidbox swarm \"Read every support ticket from this year and tell us what to fix first\" --budget 200"
+    },
+    {
+      "id": "get",
+      "goal": "See everyone who is working",
+      "usage": "fluidbox get agents",
+      "description": "One line for each agent you started. The ones they called in stay under their lead.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "-w, --watch",
+          "description": "Stay open and show each change"
+        },
+        {
+          "flag": "--all",
+          "description": "Every page, not only the first 50"
+        },
+        {
+          "flag": "-l, --selector KEY=VALUE",
+          "description": "Only agents with this label"
+        },
+        {
+          "flag": "-n, --workspace NAME",
+          "description": "Another workspace than your current one"
+        },
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox get agents"
+    },
+    {
+      "id": "tree",
+      "goal": "See inside a swarm",
+      "usage": "fluidbox get agent NAME --tree",
+      "description": "The lead, and every agent it called in.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "--all",
+          "description": "Every page, not only the first 50"
+        },
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox get agent tickets --tree"
+    },
+    {
+      "id": "board",
+      "goal": "See a swarm's task list",
+      "usage": "fluidbox board NAME",
+      "description": "Each task, who has it, and what was said about it.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "-w, --watch",
+          "description": "Stay open and show each change"
+        },
+        {
+          "flag": "--add \"TASK\"",
+          "description": "Give the swarm one more task"
+        },
+        {
+          "flag": "--retry NUMBER",
+          "description": "Try a failed task again"
+        },
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox board tickets --add \"Check the refunds from May too\""
+    },
+    {
+      "id": "describe",
+      "goal": "Look closely at one agent",
+      "usage": "fluidbox describe agent NAME",
+      "description": "Its goal, state, budget and recent events, and what it is waiting for.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox describe agent digest"
+    },
+    {
+      "id": "logs",
+      "goal": "Read what an agent wrote",
+      "usage": "fluidbox logs NAME",
+      "description": "Prints what it wrote so far.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "-f, --follow",
+          "description": "Keep going as new lines arrive"
+        },
+        {
+          "flag": "--tail N",
+          "description": "Only the last N records"
+        },
+        {
+          "flag": "--since TIME",
+          "description": "Only newer than this: 90s, 10m, 2h or 1d"
+        },
+        {
+          "flag": "--timestamps",
+          "description": "Put the time before each line"
+        },
+        {
+          "flag": "-l, --selector KEY=VALUE",
+          "description": "Only agents with this label"
+        },
+        {
+          "flag": "-n, --workspace NAME",
+          "description": "Another workspace than your current one"
+        },
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox logs -f tickets --tail 20"
+    },
+    {
+      "id": "steer",
+      "goal": "Change what an agent is doing",
+      "usage": "fluidbox steer NAME \"INSTRUCTION\"",
+      "description": "The agent takes it in at its next safe step. Name several agents to tell them all the same thing.",
+      "costs_money": true,
+      "asks_first": "when it goes to more than one agent",
+      "options": [
+        {
+          "flag": "--all",
+          "description": "Everyone you started"
+        },
+        {
+          "flag": "-l, --selector KEY=VALUE",
+          "description": "Everyone with this label"
+        },
+        {
+          "flag": "-m, --message TEXT",
+          "description": "The instruction, when it is a single word"
+        },
+        {
+          "flag": "-y, --yes",
+          "description": "Send to several without asking"
+        }
+      ],
+      "example": "fluidbox steer tickets \"Leave out anything we fixed in March\""
+    },
+    {
+      "id": "collect",
+      "goal": "Take the results",
+      "usage": "fluidbox collect [NAME]",
+      "description": "Shows what each agent has produced so far, finished or not. With `--out` it also saves the files. It never replaces a file you already have.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "--out DIR",
+          "description": "Save the files here, one folder for each agent"
+        },
+        {
+          "flag": "--all",
+          "description": "Everyone whose results are kept"
+        },
+        {
+          "flag": "--fresh",
+          "description": "Ask working agents for something newer first"
+        },
+        {
+          "flag": "--json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox collect tickets --out ./results"
+    },
+    {
+      "id": "usage",
+      "goal": "See what it cost",
+      "usage": "fluidbox usage NAME",
+      "description": "Spent, set aside and the limit.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "--detail",
+          "description": "Split it by agent"
+        },
+        {
+          "flag": "-o json",
+          "description": "Structured output"
+        }
+      ],
+      "example": "fluidbox usage tickets --detail"
+    },
+    {
+      "id": "resume",
+      "goal": "Pick a job up again",
+      "usage": "fluidbox resume NAME [\"WHAT NEXT\"]",
+      "description": "Brings an agent back with its files. Say what to do next, or leave it out to let it carry on.",
+      "costs_money": true,
+      "asks_first": "never",
+      "options": [],
+      "example": "fluidbox resume tickets \"Now draft a reply for the top three problems\""
+    },
+    {
+      "id": "stop",
+      "goal": "Stop it",
+      "usage": "fluidbox stop NAME",
+      "description": "Stops the agent and everyone it called in. What they finished is kept.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [],
+      "example": "fluidbox stop tickets"
+    },
+    {
+      "id": "login",
+      "goal": "Sign in or out",
+      "usage": "fluidbox login",
+      "description": "Opens your browser. `fluidbox whoami` says who you are, and `fluidbox logout` signs you out on this computer.",
+      "costs_money": false,
+      "asks_first": "never",
+      "options": [
+        {
+          "flag": "--with-token",
+          "description": "Read a token from standard input, for a computer with no browser"
+        }
+      ],
+      "example": "fluidbox login"
+    }
+  ],
+  "exit_codes": {
+    "0": "Done",
+    "1": "The command could not do what was asked",
+    "2": "The job it followed did not complete",
+    "3": "Several were asked for, and some failed"
+  },
+  "states": {
+    "queued": "Accepted, and not started yet",
+    "starting": "Getting ready",
+    "running": "Working",
+    "waiting": "Waiting for something. `reason` says what",
+    "paused": "Holding, and able to go on",
+    "blocked": "Needs someone to act",
+    "interrupted": "Stopped short. `resume` brings it back",
+    "stopping": "Being stopped",
+    "completed": "Finished",
+    "failed": "Ended without finishing",
+    "stopped": "Someone stopped it"
+  }
+}

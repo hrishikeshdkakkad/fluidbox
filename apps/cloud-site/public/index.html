@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FluidBox Cloud: an elastic fleet of agents for agents</title>
+<meta name="description" content="Start with one agent. It calls in a hundred more, or thousands, for as long as the work needs them.">
+<meta name="theme-color" content="#FFCA1B">
+<meta property="og:title" content="An elastic fleet of agents for agents">
+<meta property="og:description" content="Start with one agent. Stretch to thousands. Back to none when the work is done.">
+<link rel="canonical" href="https://cloud.fluidzero.ai/">
+<meta property="og:url" content="https://cloud.fluidzero.ai/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://cloud.fluidzero.ai/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="/index.md" title="This page as Markdown">
+<link rel="preload" href="/fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<noscript><style>.stretch{display:none}:root{--w:144}.hero .stage img{content:url(/hero/095.webp?v=2)}</style></noscript>
+<script>document.documentElement.classList.add("js")</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="logo" href="/" aria-label="FluidBox Cloud home"><img src="/img/mark.svg" alt="" width="26" height="26"><span>fluidbox cloud</span></a>
+  <nav aria-label="Main">
+    <a href="#thousands">Thousands</a>
+    <a href="#commands">Commands</a>
+    <a href="#agents">For agents</a>
+    <a href="/docs">Docs</a>
+    <a href="#signup">Sign up</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="h1">
+  <div class="stage" aria-hidden="true">
+    <picture><source media="(max-width: 900px) and (orientation: portrait)" srcset="/hero-m/001.webp?v=2"><img src="/hero/000.webp?v=2" alt="" fetchpriority="high"></picture>
+    <canvas></canvas>
+  </div>
+  <div class="hero-copy">
+    <h1 id="h1">An elastic <br class="narrow">fleet <br class="wide">of <br class="narrow">agents for <br class="narrow">agents</h1>
+    <div class="hero-row">
+      <p>Start with one agent. It calls in a hundred more, or thousands, each in its own microVM with the harness and model that suit its part. Then the fleet shrinks back to nothing.</p>
+      <div class="actions">
+        <button class="btn" data-copy="/SKILL.md"><span>Copy for your agent</span></button>
+        <a class="link" href="#signup">Sign up</a>
+      </div>
+    </div>
+  </div>
+  <div class="stretch">
+    <div class="tally" aria-hidden="true"><p><b>1</b> <span>microVM in this picture, for the lead agent</span></p><ul></ul></div>
+    <label for="pull">Pull to stretch the fleet</label>
+    <input id="pull" type="range" min="0" max="100" value="100" step="1" aria-valuetext="A full fleet">
+  </div>
+</section>
+
+<section class="thousands" id="thousands" aria-labelledby="h-thousands">
+  <div class="pin">
+    <div class="stage" aria-hidden="true"><img src="/swarm/047.webp?v=2" alt="" loading="lazy"><canvas></canvas></div>
+    <div class="pin-copy">
+      <h2 id="h-thousands">Thousands when you need them, none when you don’t</h2>
+      <p>Some jobs need three agents. Some need three thousand, for ten minutes. Each one gets its own microVM, its own harness and its own model, and is gone when its part is done.</p>
+    </div>
+    <div class="tally panel" aria-hidden="true"><p><b>1</b> <span>microVM in this picture, for the lead agent</span></p><ul></ul></div>
+  </div>
+</section>
+
+<section class="commands" id="commands" aria-labelledby="h-commands">
+  <div class="head">
+    <h2 id="h-commands">One sentence starts the whole swarm</h2>
+    <p>You don’t plan the team or set its size. Say what you want done and the most it may spend. The commands stay the same whether one agent answers or thousands do.</p>
+  </div>
+  <div class="console">
+    <div class="verbs" role="tablist" aria-label="Commands" aria-orientation="vertical">
+      <button role="tab" id="t0" aria-controls="p0" aria-selected="true"><b>Start</b><span>One sentence, one limit</span></button>
+      <button role="tab" id="t1" aria-controls="p1" aria-selected="false" tabindex="-1"><b>See</b><span>The whole swarm in one list</span></button>
+      <button role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1"><b>Steer</b><span>Change course while it works</span></button>
+      <button role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1"><b>Collect</b><span>Take the result</span></button>
+    </div>
+    <div class="screens">
+<div role="tabpanel" id="p0" aria-labelledby="t0" tabindex="0"><pre><i>$</i> <b>fluidbox swarm "Read every support ticket from this
+  year and tell us what to fix first" --budget 200</b>
+
+  <b>tickets</b>
+  limit   spends at most $200.00 in all
+  Start it? [y/N] <b>y</b></pre></div>
+<div role="tabpanel" id="p1" aria-labelledby="t1" tabindex="0"><pre><i>$</i> <b>fluidbox get agent tickets --tree</b>
+
+NAME             STATUS      AGE   CURRENT WORK
+tickets          Running     6m    Grouping what the readers found
+└─ billing-1     Completed   5m    Read 40 tickets
+└─ billing-2     Running     5m    Reading tickets about refunds
+└─ delivery-1    Running     4m    Reading tickets about late parcels
+└─ delivery-2    Running     4m    Reading tickets about returns
+… 2140 more. Use --all or -l</pre></div>
+<div role="tabpanel" id="p2" aria-labelledby="t2" tabindex="0"><pre><i>$</i> <b>fluidbox steer tickets "Leave out anything we fixed in March"</b>
+
+tickets   queued
+sent to 1 agent in acme. An agent takes it in at its next safe step</pre></div>
+<div role="tabpanel" id="p3" aria-labelledby="t3" tabindex="0"><pre><i>$</i> <b>fluidbox collect tickets --out ./results</b>
+
+tickets   Completed   $161.20
+  goal       Read every support ticket from this year
+  summary    final, 9320 bytes
+saved ./results/tickets/summary.md</pre></div>
+    </div>
+  </div>
+  <p class="foot">Example output, shortened. The work shown is made up.</p>
+</section>
+
+<section class="agents" id="agents" aria-labelledby="h-agents">
+  <div class="head">
+    <h2 id="h-agents">If you’re an agent, this is your fleet</h2>
+    <p>When a job is too big for you, split it and call in the rest. You use the same commands people do, and you can read this page as Markdown.</p>
+    <div class="ask"><code>curl -H "Accept: text/markdown" <span data-origin>https://cloud.fluidzero.ai</span></code><button class="btn small" data-copy-text><span>Copy</span></button></div>
+  </div>
+  <dl>
+    <div><dt>Call in as many as the job needs</dt><dd>Agents you start can start others. One request can become a swarm.</dd></div>
+    <div><dt>Stay inside one limit</dt><dd>The whole swarm shares the budget you were given. What nobody spends comes back.</dd></div>
+    <div><dt>Never get stuck on a question</dt><dd>Pass <code>--yes</code> once your user has agreed. Without it, a command that costs money stops and says so.</dd></div>
+    <div><dt>Leave nothing running</dt><dd>When you stop, everything you started stops with you.</dd></div>
+  </dl>
+</section>
+
+<section class="last" id="signup" aria-labelledby="h-last">
+  <div class="last-copy">
+    <h2 id="h-last">It starts with one</h2>
+    <p>FluidBox Cloud isn’t open yet. Sign up and we’ll invite you when it is.</p>
+    <form class="signup" action="/api/waitlist" method="post">
+        <label for="email">Email</label>
+        <div><input id="email" name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@company.com"><button class="btn"><span>Sign up</span></button></div>
+        <input class="trap" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <p class="note">We use your address to invite you, and for nothing else.</p>
+        <p class="answer" role="status"></p>
+      </form>
+  </div>
+</section>
+
+</main>
+
+<footer><span>FluidBox Cloud</span><a href="/docs">Docs</a></footer>
+<div class="said" role="status" aria-live="polite"></div>
+<script src="/common.js" defer></script>
+<script src="/site.js" defer></script>
+</body>
+</html>

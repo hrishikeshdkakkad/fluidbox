@@ -1,0 +1,12 @@
+{
+  "name": "fluidbox-cloud-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "docs": "node docs/build.mjs",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1"
+  }
+}

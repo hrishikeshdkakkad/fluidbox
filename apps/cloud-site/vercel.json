@@ -1,0 +1,152 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": null,
+  "outputDirectory": "public",
+  "routes": [
+    {
+      "src": "/(hero|hero-m|swarm|fonts)/.*",
+      "headers": {
+        "Cache-Control": "public, max-age=604800"
+      },
+      "continue": true
+    },
+    {
+      "src": "/(docs/?)?",
+      "headers": {
+        "Vary": "Accept"
+      },
+      "continue": true
+    },
+    {
+      "src": "/.*\\.md",
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8"
+      },
+      "continue": true
+    },
+    {
+      "src": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "(platform\\.fluidzero\\.ai|fluidbox-docs-preview\\.vercel\\.app)"
+        },
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/markdown.*"
+        }
+      ],
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Link": "</docs/commands.json>; rel=\"describedby\"; type=\"application/json\""
+      },
+      "dest": "/docs/index.md"
+    },
+    {
+      "src": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "(platform\\.fluidzero\\.ai|fluidbox-docs-preview\\.vercel\\.app)"
+        }
+      ],
+      "headers": {
+        "Link": "</docs/index.md>; rel=\"alternate\"; type=\"text/markdown\", </docs/commands.json>; rel=\"describedby\"; type=\"application/json\""
+      },
+      "dest": "/docs/index.html"
+    },
+    {
+      "src": "/index.md",
+      "has": [
+        {
+          "type": "host",
+          "value": "(platform\\.fluidzero\\.ai|fluidbox-docs-preview\\.vercel\\.app)"
+        }
+      ],
+      "dest": "/docs/index.md"
+    },
+    {
+      "src": "/docs/?",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/markdown.*"
+        }
+      ],
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8"
+      },
+      "dest": "/docs/index.md"
+    },
+    {
+      "src": "/docs/?",
+      "headers": {
+        "Link": "</docs/index.md>; rel=\"alternate\"; type=\"text/markdown\", </docs/commands.json>; rel=\"describedby\"; type=\"application/json\""
+      },
+      "dest": "/docs/index.html"
+    },
+    {
+      "src": "/docs/(agents|api|approvals|authentication|capabilities|cli|concepts|docker|getting-started|governance|kubernetes|policies|recipes|runner-contract|runs|security|triggers)/?",
+      "status": 307,
+      "headers": {
+        "Location": "https://github.com/hrishikeshdkakkad/fluidbox/blob/main/docs/guides/$1.md"
+      }
+    },
+    {
+      "src": "/docs/api/.*",
+      "status": 307,
+      "headers": {
+        "Location": "https://github.com/hrishikeshdkakkad/fluidbox/blob/main/docs/guides/api.md"
+      }
+    },
+    {
+      "src": "/changelog/?",
+      "status": 307,
+      "headers": {
+        "Location": "https://github.com/hrishikeshdkakkad/fluidbox/blob/main/CHANGELOG.md"
+      }
+    },
+    {
+      "src": "/(sign-up|sign-in|login)/?",
+      "status": 307,
+      "headers": {
+        "Location": "/#signup"
+      }
+    },
+    {
+      "src": "/(pricing|product|open-source|security|app|app/.*)/?",
+      "status": 307,
+      "headers": {
+        "Location": "/"
+      }
+    },
+    {
+      "src": "/",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/markdown.*"
+        }
+      ],
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Link": "</llms.txt>; rel=\"describedby\""
+      },
+      "dest": "/index.md"
+    },
+    {
+      "src": "/",
+      "headers": {
+        "Link": "</index.md>; rel=\"alternate\"; type=\"text/markdown\", </llms.txt>; rel=\"describedby\""
+      },
+      "continue": true
+    },
+    {
+      "handle": "filesystem"
+    }
+  ]
+}
