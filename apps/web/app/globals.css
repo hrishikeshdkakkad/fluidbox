@@ -6690,7 +6690,7 @@ html[data-session="in"] .site-when-out {
   gap: 8px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--st-ink);
+  color: var(--term-ink-strong);
   margin-bottom: 9px;
 }
 .st-stage-head .dot {
@@ -6704,7 +6704,7 @@ html[data-session="in"] .site-when-out {
   margin-left: auto;
   font-family: var(--st-mono);
   font-size: 10.5px;
-  color: var(--st-faint);
+  color: var(--term-detail);
 }
 .st-stage-tool {
   font-family: var(--st-mono);
@@ -6717,7 +6717,7 @@ html[data-session="in"] .site-when-out {
 .st-stage-sub {
   margin-top: 4px;
   font-size: 11.5px;
-  color: var(--st-dim);
+  color: var(--term-detail);
 }
 .st-stage-actions {
   display: flex;
@@ -6753,7 +6753,7 @@ html[data-session="in"] .site-when-out {
   font-size: 10.5px;
   letter-spacing: 0.01em;
   text-transform: lowercase;
-  color: var(--st-faint);
+  color: var(--term-detail);
   margin-bottom: 8px;
 }
 @media (max-width: 1280px) {
@@ -6803,7 +6803,7 @@ html[data-session="in"] .site-when-out {
   border: 0;
   cursor: pointer;
   background: var(--term-film-cover);
-  color: var(--st-ink);
+  color: var(--term-ink-strong);
   font-family: var(--st-sans);
 }
 .st-film-play {
@@ -6834,12 +6834,12 @@ html[data-session="in"] .site-when-out {
 .st-film-len {
   font-family: var(--st-mono);
   font-size: 12px;
-  color: var(--st-dim);
+  color: var(--term-detail);
 }
 .st-film-error {
   margin: 0;
   padding: 10px 16px;
-  color: var(--st-ink);
+  color: var(--term-ink-strong);
 }
 
 /* ── Terminal / code window chrome (hero ledger, how-it-works, shots) ── */
@@ -6921,7 +6921,7 @@ html[data-session="in"] .site-when-out {
   flex-shrink: 0;
 }
 .ledger-title {
-  color: var(--st-ink);
+  color: var(--term-ink-strong);
   font-weight: 500;
   white-space: nowrap;
 }

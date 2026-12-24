@@ -6,35 +6,38 @@ import { CodeBlock } from "./CodeBlock";
 // Server-rendered markdown for the public docs. All parsing lives in
 // lib/markdown.ts (pure, unit-tested); this file only maps blocks to JSX.
 
-function InlineSpan({ parts }: { parts: Inline[] }) {
+const GUIDES_DIR = "docs/guides/";
+
+function InlineSpan({ parts, base }: { parts: Inline[]; base: string }) {
   return (
     <>
       {parts.map((p, i) => {
-        switch (p.kind) {
-          case "code":
-            return <code key={i}>{p.text}</code>;
-          case "strong":
-            return <strong key={i}>{p.text}</strong>;
-          case "em":
-            return <em key={i}>{p.text}</em>;
-          case "link": {
-            // Guide cross-links were authored for the docs/ tree
-            // (./governance.md, ../api/openapi.yaml). Rewrite them onto the
-            // site routes; anything absolute passes through untouched.
-            const href = rewriteHref(p.href);
-            return href.startsWith("/") ? (
-              <Link key={i} href={href}>
-                {p.text}
-              </Link>
-            ) : (
-              <a key={i} href={href} target="_blank" rel="noreferrer">
-                {p.text}
-              </a>
-            );
-          }
-          default:
-            return <React.Fragment key={i}>{p.text}</React.Fragment>;
+        if (p.kind === "text") return <React.Fragment key={i}>{p.text}</React.Fragment>;
+        if (p.kind === "code") return <code key={i}>{p.text}</code>;
+        const inner = p.children ? <InlineSpan parts={p.children} base={base} /> : p.text;
+        if (p.kind === "strong") return <strong key={i}>{inner}</strong>;
+        if (p.kind === "em") return <em key={i}>{inner}</em>;
+        // Links were authored for the repo tree (./governance.md,
+        // ../api/openapi.yaml). Rewrite them onto the site routes; anything
+        // absolute passes through untouched.
+        const href = rewriteHref(p.href, base);
+        // An anchor on this page, or a static file with no route to render.
+        if (href.startsWith("#") || /^\/[^#]*\.[a-z]+$/.test(href)) {
+          return (
+            <a key={i} href={href}>
+              {inner}
+            </a>
+          );
         }
+        return href.startsWith("/") ? (
+          <Link key={i} href={href}>
+            {inner}
+          </Link>
+        ) : (
+          <a key={i} href={href} target="_blank" rel="noreferrer">
+            {inner}
+          </a>
+        );
       })}
     </>
   );
@@ -43,8 +46,8 @@ function InlineSpan({ parts }: { parts: Inline[] }) {
 /** Map docs-tree relative links onto site routes. Guide-to-guide links become
  *  /docs/<slug>; the spec becomes the reference page; any OTHER relative path
  *  (../../policies/default.yaml, a repo file) resolves to its GitHub blob URL
- *  relative to docs/guides/ — a working link beats a broken relative one. */
-export function rewriteHref(href: string): string {
+ *  relative to `base`, the folder of the source file — a working link beats a broken relative one. */
+export function rewriteHref(href: string, base = GUIDES_DIR): string {
   if (/^[a-z]+:\/\//.test(href) || href.startsWith("#") || href.startsWith("/")) {
     return href;
   }
@@ -54,14 +57,14 @@ export function rewriteHref(href: string): string {
   try {
     return new URL(
       href,
-      "https://github.com/hrishikeshdkakkad/fluidbox/blob/main/docs/guides/"
+      `https://github.com/hrishikeshdkakkad/fluidbox/blob/main/${base}`
     ).toString();
   } catch {
     return href;
   }
 }
 
-function BlockView({ block }: { block: Block }) {
+function BlockView({ block, base }: { block: Block; base: string }) {
   switch (block.kind) {
     case "heading": {
       const Tag = (`h${Math.min(block.level + 1, 6)}`) as "h2" | "h3" | "h4" | "h5" | "h6";
@@ -76,7 +79,7 @@ function BlockView({ block }: { block: Block }) {
     case "paragraph":
       return (
         <p>
-          <InlineSpan parts={block.inline} />
+          <InlineSpan parts={block.inline} base={base} />
         </p>
       );
     case "code":
@@ -84,7 +87,7 @@ function BlockView({ block }: { block: Block }) {
     case "quote":
       return (
         <blockquote>
-          <InlineSpan parts={block.inline} />
+          <InlineSpan parts={block.inline} base={base} />
         </blockquote>
       );
     case "rule":
@@ -92,7 +95,7 @@ function BlockView({ block }: { block: Block }) {
     case "list": {
       const items = block.items.map((item, i) => (
         <li key={i}>
-          <InlineSpan parts={item} />
+          <InlineSpan parts={item} base={base} />
         </li>
       ));
       return block.ordered ? <ol>{items}</ol> : <ul>{items}</ul>;
@@ -105,7 +108,7 @@ function BlockView({ block }: { block: Block }) {
               <tr>
                 {block.header.map((cell, i) => (
                   <th key={i}>
-                    <InlineSpan parts={cell} />
+                    <InlineSpan parts={cell} base={base} />
                   </th>
                 ))}
               </tr>
@@ -115,7 +118,7 @@ function BlockView({ block }: { block: Block }) {
                 <tr key={r}>
                   {row.map((cell, c) => (
                     <td key={c}>
-                      <InlineSpan parts={cell} />
+                      <InlineSpan parts={cell} base={base} />
                     </td>
                   ))}
                 </tr>
@@ -127,12 +130,12 @@ function BlockView({ block }: { block: Block }) {
   }
 }
 
-export function MarkdownView({ md }: { md: string }) {
+export function MarkdownView({ md, base = GUIDES_DIR }: { md: string; base?: string }) {
   const blocks = parseMarkdown(md);
   return (
     <div className="docs-body">
       {blocks.map((b, i) => (
-        <BlockView key={i} block={b} />
+        <BlockView key={i} block={b} base={base} />
       ))}
     </div>
   );

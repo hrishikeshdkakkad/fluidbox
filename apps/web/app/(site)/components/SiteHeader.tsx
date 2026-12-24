@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ThemeToggle } from "../../components/ThemeToggle";
 import { APP_HOME } from "../../lib/auth-gate";
+import { SIGN_IN_OFFERED } from "../../lib/site-sign-in";
 
 const REPO = "https://github.com/hrishikeshdkakkad/fluidbox";
 
@@ -15,6 +16,10 @@ const NAV = [
   { href: "/open-source", label: "Open Source" },
   { href: "/security", label: "Security" },
 ] as const;
+
+// With no sign-in there is no Dashboard link to take its place, so Get Started
+// stays whatever an old session hint says.
+const WHEN_OUT = SIGN_IN_OFFERED ? "site-when-out" : "";
 
 function GitHubMark() {
   return (
@@ -91,15 +96,19 @@ export function SiteHeader() {
               {/* Both variants render; CSS shows the one matching data-session
                   (stamped before paint by lib/session-hint). Rendering both is
                   what keeps these pages statically generated. */}
-              <Link href={APP_HOME} className="btn sm primary site-when-in" onNavigate={close}>
-                Dashboard
-              </Link>
-              <Link href="/sign-in" className="btn sm site-when-out" onNavigate={close}>
-                Log In
-              </Link>
+              {SIGN_IN_OFFERED && (
+                <>
+                  <Link href={APP_HOME} className="btn sm primary site-when-in" onNavigate={close}>
+                    Dashboard
+                  </Link>
+                  <Link href="/sign-in" className="btn sm site-when-out" onNavigate={close}>
+                    Log In
+                  </Link>
+                </>
+              )}
               <Link
                 href="/docs/getting-started"
-                className="btn sm primary site-when-out"
+                className={`btn sm primary ${WHEN_OUT}`}
                 onNavigate={close}
               >
                 Get Started
@@ -120,19 +129,23 @@ export function SiteHeader() {
             </a>
             <Link
               href="/docs/getting-started"
-              className="btn sm primary site-getstarted site-when-out"
+              className={`btn sm primary site-getstarted ${WHEN_OUT}`}
             >
               Get Started
             </Link>
-            <Link href="/sign-in" className="btn sm site-signin site-when-out">
-              Log In
-            </Link>
+            {SIGN_IN_OFFERED && (
+              <Link href="/sign-in" className="btn sm site-signin site-when-out">
+                Log In
+              </Link>
+            )}
             {/* The door home. A signed-in reader who lands here from search or
                 a shared link must never be offered "Log In", and must never
                 have to hunt the footer to get back to their workspace. */}
-            <Link href={APP_HOME} className="btn sm primary site-dashboard site-when-in">
-              Dashboard <span aria-hidden="true">→</span>
-            </Link>
+            {SIGN_IN_OFFERED && (
+              <Link href={APP_HOME} className="btn sm primary site-dashboard site-when-in">
+                Dashboard <span aria-hidden="true">→</span>
+              </Link>
+            )}
             <button
               className="site-menu-btn"
               type="button"

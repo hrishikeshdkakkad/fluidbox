@@ -40,7 +40,7 @@ export default function ChangelogPage() {
               {release.date && <div className="cl-date">{release.date}</div>}
             </div>
             <div className="cl-body">
-              <MarkdownView md={release.md} />
+              <MarkdownView md={release.md} base="" />
             </div>
           </article>
         ))}

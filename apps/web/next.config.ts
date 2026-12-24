@@ -6,6 +6,8 @@ const nextConfig: NextConfig = {
   // Product reviews happen against the local dev stack; keep the workspace
   // free of framework chrome while still surfacing compile/runtime errors.
   devIndicators: false,
+  // Inlined at build so the static public pages and /login agree on it.
+  env: { FLUIDBOX_SITE_SIGN_IN: process.env.FLUIDBOX_SITE_SIGN_IN ?? "on" },
   // Two generations of moves, kept working forever (bookmarks, muscle memory):
   //   2026-07    IA consolidation (approvals/policies/connections/triggers).
   //   2026-07-30 public-site split — the dashboard moved under /app/*, the

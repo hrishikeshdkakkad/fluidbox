@@ -1,6 +1,8 @@
 import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generateStaticParams } from "./[slug]/page";
+import { parseMarkdown, type Block, type Inline } from "../../lib/markdown";
+import { RELEASES } from "./generated/changelog";
 import { GUIDES } from "./generated/content";
 import { SEARCH_SECTIONS } from "./generated/search";
 import { DOC_LINKS } from "./nav";
@@ -21,5 +23,35 @@ describe("published guides", () => {
     expect(generateStaticParams().map(({ slug }) => slug).sort()).toEqual(
       authored.filter((slug) => slug !== "api"),
     );
+  });
+
+  // A link the parser cannot read reaches the reader as raw markdown.
+  it("renders no raw link markup in any guide or release", () => {
+    const text = (parts: Inline[]): string[] =>
+      parts.flatMap((p) =>
+        p.kind === "code" ? [] : "children" in p && p.children ? text(p.children) : [p.text],
+      );
+    const inlines = (b: Block): Inline[][] => {
+      switch (b.kind) {
+        case "paragraph":
+        case "quote":
+          return [b.inline];
+        case "list":
+          return b.items;
+        case "table":
+          return [...b.header, ...b.rows.flat()];
+        default:
+          return [];
+      }
+    };
+    const raw = [...GUIDES.map((g) => [g.slug, g.md]), ...RELEASES.map((r) => [r.version, r.md])]
+      .flatMap(([name, md]) =>
+        parseMarkdown(md)
+          .flatMap(inlines)
+          .flatMap(text)
+          .filter((t) => /\]\(|\[$|^\]/.test(t))
+          .map((t) => `${name}: ${t}`),
+      );
+    expect(raw).toEqual([]);
   });
 });

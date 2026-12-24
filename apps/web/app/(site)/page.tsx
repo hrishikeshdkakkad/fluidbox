@@ -137,7 +137,7 @@ export default function HomePage() {
               <strong>mit</strong> open source
             </span>
             <span>
-              <strong>~5 min</strong> to first run
+              <strong>~2 min</strong> to first run
             </span>
             <span>
               <strong>your infra</strong> — self-hosted
@@ -287,7 +287,7 @@ export default function HomePage() {
         <div className="site-container site-section tight">
           <div className="site-kicker">Get started</div>
           <h2 className="site-h2">
-            Your first governed run in about five minutes.
+            Your first governed run in about two minutes.
           </h2>
           <p className="site-lead">
             Run it on your own machine with Docker, or on your cluster with
