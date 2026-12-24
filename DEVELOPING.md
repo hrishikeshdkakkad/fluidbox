@@ -2,6 +2,16 @@
 
 Commands, environment gotchas, architecture, and the load-bearing invariants every change must preserve.
 
+## Ground truth
+
+> Milo is one agent doing one job. FluidBox is the general version: map a business as an ontology, point a swarm at a problem, and let the agents coordinate through that shared map. Anything Milo does today should be something we can configure on FluidBox. The ontology changes per business, but the swarm machinery stays the same.
+
+Check every product and design decision against this. Where another document describes a different product direction, this wins; the technical and security invariants below still hold.
+
+- **Configure, don't fork.** What is specific to one business or use case belongs in configuration: its ontology, agents, tools and instructions. If it needs custom code in the swarm machinery, the machinery is not general enough yet.
+- **Milo is the test.** It should be possible to rebuild Milo on FluidBox through configuration alone.
+- **This is the direction, not the current state.** The ontology layer is not built. Do not describe it as shipped.
+
 ## What this is
 
 **fluidbox** is a control plane that runs AI coding agents in governed, disposable sandboxes. A user registers a versioned **agent definition**; each **run** freezes an immutable `RunSpec`, provisions a fresh sandbox, streams a live event timeline, pauses for human approval (or auto-decides in autonomous mode), and ends with a diff + cost report. `PLAN.md` is the authoritative design doc and roadmap — read it before making architectural changes. It defines convergence invariants (§2) that every change must preserve.
