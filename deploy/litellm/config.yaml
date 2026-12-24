@@ -31,6 +31,11 @@ model_list:
     litellm_params:
       model: "openai/gpt-5*"
       api_key: os.environ/OPENAI_API_KEY
+  # Open models on Fireworks, for fx and Pi. The ids are Fireworks' own.
+  - model_name: "accounts/fireworks/models/*"
+    litellm_params:
+      model: "fireworks_ai/accounts/fireworks/models/*"
+      api_key: os.environ/FIREWORKS_API_KEY
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

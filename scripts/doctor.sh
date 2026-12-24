@@ -245,6 +245,11 @@ sys.exit(1)' "$cred" 2>/dev/null; then
     ok "OPENAI_API_KEY set"; have_model_key=1
   fi
 
+  # Never the only key: the default models all come from Anthropic or OpenAI.
+  if [ -n "$(env_get "$ENV" FIREWORKS_API_KEY)" ]; then
+    ok "FIREWORKS_API_KEY set (open models in fx and Pi)"
+  fi
+
   litellm=$(env_get "$ENV" LITELLM_MASTER_KEY)
   case "$litellm" in
     ""|sk-litellm-change-me) warn "LITELLM_MASTER_KEY is the placeholder" "works locally (server and gateway share .env) but generate a real one: just setup";;

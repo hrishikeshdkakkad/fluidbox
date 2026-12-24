@@ -55,6 +55,10 @@ pub const FX: &str = "fx";
 pub const PI: &str = "pi";
 pub const PERPLEXITY: &str = "perplexity-search-sdk";
 pub const SEARCH_MODEL: &str = "perplexity-search";
+/// A model family for fx and Pi, not a harness: never in `KNOWN`.
+pub const FIREWORKS_FAMILY: &str = "fireworks";
+/// Fireworks' own ids, used unchanged so no layer has to translate them.
+pub const FIREWORKS_PREFIX: &str = "accounts/fireworks/models/";
 
 /// Every harness id the control plane accepts. Order is display order.
 pub const KNOWN: &[&str] = &[CLAUDE_AGENT_SDK, CODEX, FX, PI, PERPLEXITY];
@@ -153,6 +157,23 @@ pub fn models(harness: &str) -> &'static [HarnessModel] {
             hint:
                 "Up to five ranked sources and snippets. No workspace access or generated answer.",
         }],
+        FIREWORKS_FAMILY => &[
+            HarnessModel {
+                id: "accounts/fireworks/models/glm-5p3-flash",
+                display_name: "GLM 5.3 Flash",
+                hint: "Open model on Fireworks. Lowest cost.",
+            },
+            HarnessModel {
+                id: "accounts/fireworks/models/deepseek-v4p1-flash",
+                display_name: "DeepSeek V4.1 Flash",
+                hint: "Open model on Fireworks. Low cost, adjustable reasoning.",
+            },
+            HarnessModel {
+                id: "accounts/fireworks/models/kimi-k3p1-pro",
+                display_name: "Kimi K3.1 Pro",
+                hint: "Open model on Fireworks for harder tasks.",
+            },
+        ],
         CODEX | FX | PI => &[
             HarnessModel {
                 id: "gpt-5.4-mini",
@@ -174,12 +195,24 @@ pub fn models(harness: &str) -> &'static [HarnessModel] {
     }
 }
 
+/// Effort levels Fireworks documents for a model. It rejects unsupported
+/// values, so a model with no documented levels gets no setting.
+pub fn fireworks_levels(model: &str) -> &'static [&'static str] {
+    match model.strip_prefix(FIREWORKS_PREFIX) {
+        Some("deepseek-v4p1-flash") => &["none", "low", "high", "max"],
+        _ => &[],
+    }
+}
+
 /// Whether a model id is offered for a harness. The gate that turns a
 /// harness/model mismatch into a clean 422 at agent-write time instead of a
 /// murky failure at the first model call.
 pub fn model_belongs(harness: &str, model: &str) -> bool {
     models(harness).iter().any(|m| m.id == model)
-        || (matches!(harness, FX | PI) && models(CLAUDE_AGENT_SDK).iter().any(|m| m.id == model))
+        || (matches!(harness, FX | PI)
+            && [CLAUDE_AGENT_SDK, FIREWORKS_FAMILY]
+                .iter()
+                .any(|family| models(family).iter().any(|m| m.id == model)))
 }
 
 /// Whether the deployment's LLM facade can actually serve a model. In `tenant`
@@ -202,7 +235,8 @@ pub fn is_servable(cfg: &Config, model: &str) -> bool {
 /// Filter one family by deployment and tenant permissions.
 pub fn servable_models(harness: &str, cfg: &Config) -> Vec<&'static HarnessModel> {
     if harness != PERPLEXITY
-        && crate::model_catalog::route(cfg, harness == CLAUDE_AGENT_SDK).is_none()
+        && crate::model_catalog::route(cfg, crate::model_catalog::Provider::of_family(harness))
+            .is_none()
     {
         return Vec::new();
     }
@@ -296,7 +330,7 @@ pub(crate) mod tests {
             llm_upstream_url: String::new(),
             llm_upstream_key: String::new(),
             llm_upstream_is_anthropic: false,
-            secondary_provider_key: None,
+            provider_keys: Default::default(),
             llm_key_mode: crate::config::LlmKeyMode::Shared,
             llm_admin_url: String::new(),
             llm_tenant_models: Vec::new(),
