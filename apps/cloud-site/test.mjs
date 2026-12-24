@@ -14,8 +14,11 @@ test("every local file the page names exists", () => {
   for (const t of [html, read("docs/index.html")]) for (const [, id] of t.matchAll(/href="#([\w-]+)"/g)) assert.ok(t.includes(`id="${id}"`), id);
 });
 test("each film has all its frames", () => {
-  for (const [dir, n] of [["hero", 96], ["hero-m", 48], ["swarm", 48]]) {
-    assert.equal(readdirSync(pub + dir).length, n, dir);
+  for (const [dir, n, stills] of [["hero", 96, 7], ["hero-m", 48, 7], ["swarm", 48, 2]]) {
+    const files = readdirSync(pub + dir);
+    assert.equal(files.filter((f) => /^\d{3}\.avif$/.test(f)).length, n, dir);
+    assert.equal(files.filter((f) => /^still-\d{3}\.avif$/.test(f)).length, stills, `${dir} stills`);
+    assert.equal(files.length, n + stills, `${dir} has something else in it`);
     const { frames, harness, lead } = JSON.parse(read(`labels/${dir}.json`));
     assert.equal(frames.length, n, `labels for ${dir}`);
     assert.ok(harness[lead]);
@@ -83,5 +86,5 @@ test("a sign-up that was not saved never says it was", async () => {
 test("every picture address carries the current version", () => {
   const now = read("site.js").match(/const PICTURES = (\d+)/)[1];
   for (const f of ["index.html", "site.css", "docs/docs.css", "docs/index.html"])
-    for (const [, v] of read(f).matchAll(/\/(?:hero|hero-m|swarm)\/\d{3}\.webp(?:\?v=(\d+))?/g)) assert.equal(v, now, f);
+    for (const [, v] of read(f).matchAll(/\/(?:hero|hero-m|swarm)\/(?:still-)?\d{3}\.avif(?:\?v=(\d+))?/g)) assert.equal(v, now, f);
 });

@@ -6,7 +6,8 @@ import sys
 import numpy as np
 from skimage.measure import marching_cubes
 
-HALF, ROUND, K, N = 0.5, 0.17, 0.42, 46
+HALF, ROUND, K, N = 0.5, 0.13, 0.40, 46
+WALL = 0.03                                 # the case has thickness: an outer and an inner face
 DS = np.linspace(0, 1.36, N)
 
 
@@ -21,7 +22,7 @@ def smin(a, b, k):
     return np.minimum(a, b) - h * h * k / 4
 
 
-step = 0.026
+step = 0.02
 xs = np.arange(-1.34, 1.34 + step, step)
 ys = np.arange(-0.64, 0.64 + step, step)
 X, Y, Z = np.meshgrid(xs, ys, ys, indexing="ij")
@@ -32,6 +33,9 @@ for i, d in enumerate(DS):
     ease = ease * ease * (3 - 2 * ease)
     f = smin(box(X - d / 2, Y, Z), box(X + d / 2, Y, Z), K) + (1 - ease) * K / 4
     v, t, n, _ = marching_cubes(f, 0.0, spacing=(step,) * 3)
-    v += np.array([xs[0], ys[0], ys[0]])
-    out[f"v{i}"], out[f"f{i}"] = v.astype("f4"), t.astype("i4")
+    w, u, m, _ = marching_cubes(f, -WALL, spacing=(step,) * 3)
+    # The inner face looks inward, and its normals come from the field, not the triangles.
+    out[f"v{i}"] = (np.concatenate([v, w]) + np.array([xs[0], ys[0], ys[0]])).astype("f4")
+    out[f"f{i}"] = np.concatenate([t, u[:, ::-1] + len(v)]).astype("i4")
+    out[f"n{i}"] = np.concatenate([n, -m]).astype("f4")
 np.savez_compressed(sys.argv[1], **out)

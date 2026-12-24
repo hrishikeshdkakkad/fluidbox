@@ -37,11 +37,11 @@ h2{font-size:clamp(2rem,3.9vw,3.75rem);font-stretch:108%}
 /* Hero */
 .hero{position:relative;min-height:max(100svh,680px);background:var(--rubber);overflow:hidden;display:flex;flex-direction:column}
 .link{font-weight:600}
-.stage{position:absolute;inset:0}
+.stage{position:absolute;inset:0;isolation:isolate}      /* labels stay under the bar */
 .stage img,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 100%}
 /* In a wide, short window the picture is taller than the screen: keep its horizon below the words. */
 @media (min-aspect-ratio:8/5){.hero .stage img,.hero .stage canvas{object-position:50% 28%}}
-.ready img,.stage:not(.ready) canvas{visibility:hidden}
+.ready img:not(.still),.stage:not(.ready) canvas{visibility:hidden}
 .hero-copy{position:relative;z-index:1;padding:clamp(92px,12.5svh,132px) var(--gutter) 0}
 h1{font-size:min(5.44vw,13svh);font-stretch:calc(var(--w)*1%);letter-spacing:calc((104 - var(--w))*.0009em);white-space:nowrap;line-height:.92}
 .narrow{display:none}
@@ -49,27 +49,29 @@ h1{font-size:min(5.44vw,13svh);font-stretch:calc(var(--w)*1%);letter-spacing:cal
 .hero-row p{max-width:33em;font-size:clamp(1.0625rem,1.35vw,1.3rem);line-height:1.45;font-weight:500}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;flex:none;max-width:22em}
 .actions small{flex-basis:100%;font-size:1rem;font-weight:500}
-.stretch{position:relative;z-index:1;margin:auto auto 26px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px 18px;background:var(--white);border-radius:22px;padding:16px 22px 12px;font-weight:600;font-size:1rem}
+.stretch{position:relative;z-index:1;margin:auto auto 26px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 16px;background:var(--white);border-radius:18px;padding:13px 20px 8px;font-weight:600;font-size:.95rem}
 .stretch .tally{grid-column:1/-1}
+
+.stage .still{opacity:0;transition:opacity .22s}.stage .still.on{opacity:1}
 
 /* A label on a box: its harness and model */
 .tags{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-.tag{position:absolute;left:0;top:0;display:grid;grid-template-columns:auto auto;gap:1px 9px;align-items:center;background:var(--white);border-radius:12px;padding:8px 14px 9px 12px;white-space:nowrap;font-size:.95rem;line-height:1.25;opacity:0;transition:opacity .16s}
+.tag{position:absolute;left:0;top:0;display:grid;grid-template-columns:auto auto;gap:1px 9px;align-items:center;background:var(--white);border-radius:10px;padding:6px 12px 7px 10px;white-space:nowrap;font-size:.875rem;line-height:1.25;opacity:0;transition:opacity .16s}
 .tag.on{opacity:1}
 .tag::after{content:"";position:absolute;z-index:-1;left:var(--at,50%);top:100%;width:3px;height:var(--stem,14px);margin-left:-1.5px;background:var(--white)}
-.tag i,.tally i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1.5px rgb(10 16 82/.35)}
+.tag i,.tally i{width:12px;height:12px;border-radius:4px;box-shadow:inset 0 0 0 1.5px rgb(10 16 82/.35)}
 .tag b{font-weight:700}.tag span{grid-column:2}
 .tag.lead{background:var(--navy);color:var(--white)}.tag.lead::after{background:var(--navy)}
 .tag.lead i{box-shadow:inset 0 0 0 1.5px rgb(255 255 255/.7)}
 
 /* How many microVMs, and which harness is in them */
 .tally p{font-weight:600}
-.tally p b{font:800 1.5rem/1 Anybody,sans-serif;font-stretch:100%;font-variant-numeric:tabular-nums}
-.tally ul{list-style:none;padding:0;margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 20px;font-weight:500}
+.tally p b{font:800 1.35rem/1 Anybody,sans-serif;font-stretch:100%;font-variant-numeric:tabular-nums}
+.tally ul{list-style:none;padding:0;margin-top:5px;display:flex;flex-wrap:wrap;gap:3px 18px;font-weight:500;font-size:.92rem}
 .tally li{display:flex;align-items:center;gap:8px;transition:opacity .3s}
 .tally li b{font-variant-numeric:tabular-nums;min-width:2.6em}
 .tally li.off{opacity:.38}
-.panel{width:max-content;position:absolute;z-index:1;left:50%;bottom:26px;translate:-50% 0;background:var(--white);border-radius:22px;padding:16px 22px}
+.panel{width:max-content;position:absolute;z-index:1;left:50%;bottom:26px;translate:-50% 0;background:var(--white);border-radius:18px;padding:14px 20px}
 .stretch label{white-space:nowrap}
 .stretch input{-webkit-appearance:none;appearance:none;background:none;width:100%;min-width:0;height:36px;cursor:grab;touch-action:none}
 .stretch input:active{cursor:grabbing}
@@ -135,13 +137,24 @@ h1{font-size:min(5.44vw,13svh);font-stretch:calc(var(--w)*1%);letter-spacing:cal
 @media (max-width:460px){.signup>div{flex-direction:column}}
 
 /* Start with one */
-.last{position:relative;background:var(--rubber) url(/hero/000.webp?v=2) calc(100% + 24vw) 100%/auto 100% no-repeat;min-height:min(92svh,860px);display:flex;align-items:center;padding:var(--gap) var(--gutter)}
+.last{position:relative;background:var(--rubber) url(/hero/still-000.avif?v=3) calc(100% + 24vw) 100%/auto 100% no-repeat;min-height:min(92svh,860px);display:flex;align-items:center;padding:var(--gap) var(--gutter)}
 .last-copy{max-width:min(600px,48%);display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
 .last-copy p{font-weight:500}
 footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px 30px;padding:30px var(--gutter);background:var(--navy);color:var(--white);font-size:1rem}
 .said{position:fixed;left:50%;bottom:28px;translate:-50% calc(100% + 40px);visibility:hidden;background:var(--navy);color:var(--white);font-weight:600;padding:14px 22px;border-radius:14px;transition:translate .45s cubic-bezier(.3,1.5,.5,1),visibility .45s;z-index:10;width:max-content;max-width:90vw}
 .said.on{translate:-50% 0;visibility:visible}
 
+/* With room, the count and the handle are one slim bar, so the fleet stays in view. */
+@media (min-width:1180px){
+  .stretch{display:flex;width:calc(100% - 2*var(--gutter));margin-bottom:22px;padding:8px 24px;gap:18px;font-size:.92rem}
+  .stretch label{margin-left:auto}
+  .stretch input{width:auto;flex:0 1 260px}
+  .tally{display:flex;align-items:center;gap:26px}
+  .tally ul{margin:0;flex-wrap:nowrap;gap:18px}
+  .tally li{gap:7px;white-space:nowrap}.tally p{white-space:nowrap}
+  .tally li b{min-width:2.2em}
+  .panel{bottom:22px;padding:14px 24px;font-size:.92rem}
+}
 @media (max-width:900px){
   .head,.pin-copy{grid-template-columns:minmax(0,1fr)}
   .agents .head h2{grid-row:auto}
@@ -170,7 +183,7 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px 30px;p
   .tally p,.tally ul{font-size:.92rem}.tally p b{font-size:1.2rem}.tally ul{gap:2px 14px}.tally li{gap:6px}.tally li b{min-width:0}
   .tag{font-size:.8rem;padding:5px 10px 6px 8px;gap:0 7px}.tag i{width:11px;height:11px}
   .ask{align-items:flex-end}.ask code{font-size:.74rem;white-space:pre-wrap;overflow-wrap:anywhere}
-  .last{background-image:url(/hero-m/001.webp?v=2);background-size:100% auto;background-position:50% 100%}
+  .last{background-image:url(/hero-m/still-001.avif?v=3);background-size:100% auto;background-position:50% 100%}
 }
 @media (prefers-reduced-motion:reduce){
   *{transition:none!important;scroll-behavior:auto!important}

@@ -5,6 +5,7 @@
   Add --no-render --notes FILE.json for label positions and counts, without the pictures.
 """
 import json, math, os, sys, zlib
+import bmesh
 import bpy
 import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
@@ -19,10 +20,10 @@ SAMPLES = int(opt("--samples", "48"))
 SCALE = int(opt("--scale", "100"))
 os.makedirs(OUT, exist_ok=True)
 
-S = 1.36                                    # distance between neighbours at rest
+S = 1.62                                    # distance between neighbours at rest
 LEVELS = 5                                  # per axis: 32 by 32
 N = 2 ** LEVELS
-LEAD = (17, 13)                             # column and row of the blue one
+LEAD = (17, 22)                             # column and row of the blue one
 FRAMES = 96
 GAPS = [15, 13, 11, 10, 9, 7, 6, 6, 5, 5]    # frames between one split and the next
 STARTS = np.cumsum([3] + GAPS[:-1])
@@ -48,8 +49,10 @@ sc.cycles.device = "GPU"
 sc.cycles.samples = SAMPLES
 sc.cycles.use_denoising = True
 sc.cycles.denoiser = "OPENIMAGEDENOISE"
-sc.cycles.max_bounces = 8
-sc.cycles.transparent_max_bounces = 24
+sc.cycles.max_bounces = 24                  # light has to get through many walls of glass
+sc.cycles.transmission_bounces = 20
+sc.cycles.glossy_bounces = 8
+sc.cycles.transparent_max_bounces = 32
 sc.cycles.diffuse_bounces = 3
 sc.cycles.caustics_reflective = sc.cycles.caustics_refractive = False
 sc.render.use_persistent_data = True
@@ -61,97 +64,59 @@ sc.render.image_settings.file_format = "PNG"
 sc.view_settings.view_transform = "Standard"
 
 
-def rubber(name, color=None, two=False):
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    nt = m.node_tree
-    p = nt.nodes.get("Principled BSDF")
-    p.inputs["Roughness"].default_value = .34
-    p.inputs["Subsurface Weight"].default_value = .35
-    p.inputs["Subsurface Radius"].default_value = (.30, .16, .05)
-    p.inputs["Subsurface Scale"].default_value = .5
-    p.inputs["Coat Weight"].default_value = .45
-    p.inputs["Coat Roughness"].default_value = .16
-    if two:
-        a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = "lead"
-        mx = nt.nodes.new("ShaderNodeMix"); mx.data_type = "RGBA"
-        mx.inputs["A"].default_value, mx.inputs["B"].default_value = YELLOW, BLUE
-        nt.links.new(a.outputs["Fac"], mx.inputs["Factor"])
-        nt.links.new(mx.outputs["Result"], p.inputs["Base Color"])
-        nt.links.new(mx.outputs["Result"], p.inputs["Emission Color"])
-        gl = nt.nodes.new("ShaderNodeMath"); gl.operation = "MULTIPLY"; gl.inputs[1].default_value = .16
-        nt.links.new(a.outputs["Fac"], gl.inputs[0])
-        nt.links.new(gl.outputs[0], p.inputs["Emission Strength"])
-    else:
-        p.inputs["Base Color"].default_value = color
-        if color == BLUE:
-            p.inputs["Emission Color"].default_value = BLUE
-            p.inputs["Emission Strength"].default_value = .16
-    return m
-
-
 # The box is a microVM: clear, so you see what runs in it. The core is the harness.
 HARNESS = ["claude", "codex", "fx", "pi", "search"]      # the page names them
-CORE = ["#0F1DFF", "#FFFFFF", "#FF3B2F", "#00B873", "#FF6FC8"]
+CORE = ["#0010FF", "#FFFFFF", "#FF2412", "#00A35C", "#FF4DB8"]
 SHARE = [.30, .27, .16, .17, .10]
 
 
-def clear_shell():
-    m = bpy.data.materials.new("microvm")
+def paint(name, color, **inputs):
+    m = bpy.data.materials.new(name)
     m.use_nodes = True
-    nt = m.node_tree
-    nt.nodes.clear()
-    out, mix = nt.nodes.new("ShaderNodeOutputMaterial"), nt.nodes.new("ShaderNodeMixShader")
-    glass, shine = nt.nodes.new("ShaderNodeBsdfTransparent"), nt.nodes.new("ShaderNodeBsdfGlossy")
-    edge = nt.nodes.new("ShaderNodeLayerWeight")
-    lift, cap = nt.nodes.new("ShaderNodeMath"), nt.nodes.new("ShaderNodeMath")
-    glass.inputs[0].default_value = (1, .985, .93, 1)
-    shine.inputs["Color"].default_value = (1, 1, 1, 1)
-    shine.inputs["Roughness"].default_value = .10
-    edge.inputs["Blend"].default_value = .42
-    lift.operation, cap.operation = "MULTIPLY_ADD", "MINIMUM"
-    lift.name, cap.name = "lift", "cap"
-    lift.inputs[1].default_value, lift.inputs[2].default_value, cap.inputs[1].default_value = .85, .07, .8
-    nt.links.new(edge.outputs["Facing"], lift.inputs[0])
-    nt.links.new(lift.outputs[0], cap.inputs[0])
-    nt.links.new(cap.outputs[0], mix.inputs[0])
-    nt.links.new(glass.outputs[0], mix.inputs[1])
-    nt.links.new(shine.outputs[0], mix.inputs[2])
-    nt.links.new(mix.outputs[0], out.inputs[0])
-    return m
-
-
-def core_paint(name, color):
-    m = rubber(name, srgb(color))
     p = m.node_tree.nodes["Principled BSDF"]
-    p.inputs["Subsurface Weight"].default_value = 0
-    p.inputs["Emission Color"].default_value = srgb(color)
-    p.inputs["Emission Strength"].default_value = .38
+    p.inputs["Base Color"].default_value = color
+    for k, v in inputs.items():
+        p.inputs[k.replace("_", " ")].default_value = v
     return m
 
 
-SHELL = clear_shell()
-
-
-def dim(far):
-    """Highlights that please up close would hide the cores of thousands."""
-    nt = SHELL.node_tree.nodes
-    nt["lift"].inputs[1].default_value = .85 - .55 * far      # reflect less, so more light goes through
-    nt["cap"].inputs[1].default_value = .80 - .48 * far
-    so.visible_glossy = far < .55
+# It bends light very little, so the agent inside stays whole. The shine is a coat.
+GLASS = paint("microvm", (1, 1, 1, 1), Transmission_Weight=1., Roughness=0., IOR=1.13, Coat_Weight=1., Coat_Roughness=0., Coat_IOR=1.6)
 data = np.load(NPZ)
 DS = data["ds"]
 
 
-def mesh(name, v, f, mat, lead=None):
-    me = bpy.data.meshes.new(name)
-    me.from_pydata(v.tolist(), [], f.tolist())
-    me.materials.append(mat)
+def rounded(size, radius):
+    """A true rounded box, so highlights run clean at any size."""
+    bpy.ops.mesh.primitive_cube_add(size=size)
+    o = bpy.context.object
+    b = o.modifiers.new("round", "BEVEL")
+    b.width, b.segments = radius, 10
+    bpy.ops.object.modifier_apply(modifier="round")
+    bpy.ops.object.shade_smooth()
+    m = o.data
+    bpy.data.objects.remove(o)
+    return m
+
+
+def case():
+    """The microVM: a clear case with thick walls and air inside."""
+    out, inner = rounded(1, .13), rounded(1 - 2 * .03, .10)
+    bm, b2 = bmesh.new(), bmesh.new()
+    b2.from_mesh(inner); bmesh.ops.reverse_faces(b2, faces=b2.faces); b2.to_mesh(inner)
+    bm.from_mesh(out); bm.from_mesh(inner); bm.to_mesh(out)
+    for f in out.polygons:
+        f.use_smooth = True
+    out.materials.append(GLASS)
+    return out
+
+
+def parting(i):
+    me = bpy.data.meshes.new(f"pair{i}")
+    me.from_pydata(data[f"v{i}"].tolist(), [], data[f"f{i}"].tolist())
+    me.materials.append(GLASS)
     me.shade_smooth()
-    if lead is not None:
-        at = me.attributes.new("lead", "FLOAT", "POINT")
-        at.data.foreach_set("value", lead.astype("f4"))
-    me.update()
+    me.normals_split_custom_set_from_vertices(data[f"n{i}"].tolist())
     return me
 
 
@@ -160,9 +125,13 @@ def step(x, a, b):
     return u * u * (3 - 2 * u)
 
 
-PAIR = [mesh(f"pair{i}", data[f"v{i}"], data[f"f{i}"], SHELL) for i in range(len(DS))]
-ONE = mesh("one", data["v0"], data["f0"], SHELL)
-CORES = [mesh(h, data["v0"] * .54, data["f0"], core_paint(h, c)) for h, c in zip(HARNESS, CORE)]
+PAIR = [parting(i) for i in range(len(DS))]
+ONE = case()
+CORES = []
+for h, c in zip(HARNESS, CORE):
+    m = rounded(.56, .11)
+    m.materials.append(paint(h, srgb(c), Roughness=.30, Coat_Weight=.35, Coat_Roughness=.05, Emission_Color=srgb(c), Emission_Strength=.13))
+    CORES.append(m)
 
 
 def harness(i, j):
@@ -180,13 +149,13 @@ bpy.ops.mesh.primitive_plane_add(size=900)
 floor = bpy.context.object
 fm = bpy.data.materials.new("floor"); fm.use_nodes = True
 fp = fm.node_tree.nodes["Principled BSDF"]
-fp.inputs["Base Color"].default_value = YELLOW
+fp.inputs["Base Color"].default_value = srgb("#FFC21A")
 fp.inputs["Roughness"].default_value = 1
 fp.inputs["Specular IOR Level"].default_value = 0
 floor.data.materials.append(fm)
 w = bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True
 w.node_tree.nodes["Background"].inputs[0].default_value = (1, .97, .9, 1)
-w.node_tree.nodes["Background"].inputs[1].default_value = .55
+w.node_tree.nodes["Background"].inputs[1].default_value = .62
 # Past the end of the floor the camera sees the floor's own lit colour.
 wn = w.node_tree
 lp, sky, mix = wn.nodes.new("ShaderNodeLightPath"), wn.nodes.new("ShaderNodeBackground"), wn.nodes.new("ShaderNodeMixShader")
@@ -195,9 +164,9 @@ wn.links.new(lp.outputs["Is Camera Ray"], mix.inputs[0])
 wn.links.new(wn.nodes["Background"].outputs[0], mix.inputs[1])
 wn.links.new(sky.outputs[0], mix.inputs[2])
 wn.links.new(mix.outputs[0], wn.nodes["World Output"].inputs[0])
-sun = bpy.data.lights.new("key", "SUN"); sun.energy = 2.6; sun.angle = math.radians(14)
+sun = bpy.data.lights.new("key", "SUN"); sun.energy = 2.35; sun.angle = math.radians(7)
 so = bpy.data.objects.new("key", sun); sc.collection.objects.link(so)
-so.rotation_euler = (math.radians(48), 0, math.radians(-128))
+so.rotation_euler = (math.radians(50), 0, math.radians(-128))
 
 cam = bpy.data.cameras.new("cam"); co = bpy.data.objects.new("cam", cam)
 sc.collection.objects.link(co); sc.camera = co
@@ -212,8 +181,8 @@ def put(me, x, y, z=0., turn=0., sx=1., sz=1.):
                       @ Matrix.Diagonal((sx, sx, sz, 1)))
     sc.collection.objects.link(o)
     live.append(o)
-    # Light passes through a shell, so the floor under it stays bright.
-    o.visible_shadow = me in CORES
+    # Light passes through a case, so what is in it and under it stays bright.
+    o.visible_shadow = o.visible_diffuse = me in CORES
     return o
 
 
@@ -282,8 +251,8 @@ def swell(x, y, frame):
 FIXED = {}                                  # boxes with a label get a chosen harness
 if WHAT == "hero":
     # The first ones to split off, then some that stay in view once the fleet is wide.
-    FIXED = {LEAD: 0, (0, 13): 1, (0, 16): 3, (17, 16): 2, (8, 13): 0, (24, 13): 4, (24, 16): 1, (8, 16): 2,
-             (20, 15): 1, (13, 12): 2, (17, 18): 3, (21, 10): 4, (11, 17): 1, (24, 20): 0, (15, 9): 3, (9, 22): 4}
+    FIXED = {LEAD: 0, (0, 22): 1, (0, 0): 3, (17, 0): 2, (8, 22): 0, (24, 22): 4, (24, 0): 1, (8, 0): 2,
+             (20, 25): 1, (13, 20): 2, (14, 27): 3, (21, 18): 4, (11, 24): 1, (24, 28): 0, (16, 16): 3, (19, 14): 2}
 SEEN = {}
 
 
@@ -356,16 +325,18 @@ def hero(frame):
                 put(ONE, X[gX[0]], Y[gY[0]], z, sx=1 - q / 2, sz=1 + q)
     p = frame / (FRAMES - 1)
     e = p * p * (3 - 2 * p)
-    near, far = (5.6, 19.0) if not PORTRAIT else (6.4, 22.0)
+    near, far = (7.4, 21.0) if not PORTRAIT else (8.6, 25.0)
     if PORTRAIT:
-        camera(near * (far / near) ** e, 24 - 2 * e, 28 + 10 * e, shift=(0, .34), lens=36)
+        camera(near * (far / near) ** e, 24 - 1 * e, 28 + 6 * e, shift=(0, .34 + .06 * e ** 2.6), lens=42, stop=.45 - .2 * e)
     else:
-        camera(near * (far / near) ** e, 23 - 5 * e, 28 + 10 * e, shift=(-.08 + .03 * e, .16 + .125 * e), lens=42)
-    dim(.55 * e)
+        camera(near * (far / near) ** e, 24 - 4 * e, 28 + 6 * e, shift=(-.08 + .03 * e, .16 + .15 * e ** 2.6), lens=50, stop=.45 - .22 * e)
     note(frame, spots, counts)
 
 
-def camera(dist, pitch, yaw, at=(0, 0, .45), shift=(0, 0), lens=40):
+def camera(dist, pitch, yaw, at=(0, 0, .45), shift=(0, 0), lens=40, stop=0):
+    """stop opens the lens: the lead is in focus, the distance falls away."""
+    cam.dof.use_dof = stop > 0
+    cam.dof.focus_distance, cam.dof.aperture_fstop = dist, stop or 1
     p, y = math.radians(pitch), math.radians(yaw)
     at = Vector(at)
     co.location = at + dist * Vector((math.cos(p) * math.sin(y), -math.cos(p) * math.cos(y), math.sin(p)))
@@ -402,7 +373,7 @@ def crowd(me, quads, name):
     host.show_instancer_for_render = False
     one = bpy.data.objects.new("b", me)
     one.parent = host
-    one.visible_shadow = me in CORES
+    one.visible_shadow = one.visible_diffuse = me in CORES
     for o in (host, one):
         sc.collection.objects.link(o); live.append(o)
 
@@ -434,8 +405,7 @@ def swarm(frame):
     put(ONE, 0, 0, lift, sx=big, sz=big); put(CORES[0], 0, 0, lift, sx=big * (1 + .4 * t), sz=big * (1 + .4 * t))
     spots["0,0"] = (0, 0, lift, big)
     e = t * t * (3 - 2 * t)
-    camera(6.4 * (128 / 6.4) ** (e ** .8), 24 + 10 * e, 24 + 20 * e, shift=(0, .03 - .01 * e), lens=42)
-    dim(min(1, t * 1.7))
+    camera(6.4 * (128 / 6.4) ** (e ** .8), 24 + 10 * e, 24 + 20 * e, shift=(0, .03 - .01 * e), lens=42, stop=.5 - .1 * e)
     note(frame, spots, [len(q) + (k == 0) for k, q in enumerate(cores)])
 
 

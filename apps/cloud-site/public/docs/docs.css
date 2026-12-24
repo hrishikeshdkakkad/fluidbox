@@ -1,7 +1,7 @@
 /* Docs. Tokens, buttons and type come from site.css. */
 .docs{--w:104}
 .docs .top{background:var(--rubber);position:static}
-.opening{margin-top:-1px;background:var(--rubber) url(/hero/024.webp?v=2) 100% 78%/auto 118% no-repeat;padding:clamp(28px,5vw,64px) var(--gutter) clamp(36px,5vw,64px)}
+.opening{margin-top:-1px;background:var(--rubber) url(/hero/still-030.avif?v=3) 100% 78%/auto 118% no-repeat;padding:clamp(28px,5vw,64px) var(--gutter) clamp(36px,5vw,64px)}
 .docs h1{font-size:clamp(2.3rem,5.4vw,5rem);white-space:normal;max-width:11em;font-stretch:104%;letter-spacing:-.02em;line-height:.96}
 .opening>p{max-width:33em;margin-top:22px;font-size:clamp(1.0625rem,1.35vw,1.25rem);font-weight:500}
 .reader{display:flex;flex-wrap:wrap;gap:12px;margin-top:30px}

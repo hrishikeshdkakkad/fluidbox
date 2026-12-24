@@ -7,7 +7,7 @@ const tall = matchMedia("(max-width: 900px) and (orientation: portrait)").matche
 // how many of each harness are on screen; the names live here.
 // Browsers keep pictures for a week. Raise this, and ?v= in the HTML and CSS,
 // whenever they are rendered again, or old boxes show under new labels.
-const PICTURES = 2;
+const PICTURES = 3;
 const HARNESS = {
   claude: { name: "Claude Agent SDK", color: "#0f1dff", models: ["Claude Sonnet 5.6", "Claude Opus 5.6"] },
   codex: { name: "Codex", color: "#ffffff", models: ["GPT-5.6 Sol", "GPT-5.4"] },
@@ -88,7 +88,7 @@ class Labels {
     now.n.forEach((n, i) => { this.counts[i].textContent = n.toLocaleString("en-US"); this.counts[i].parentElement.classList.toggle("off", !n); });
     const all = now.n.reduce((a, b) => a + b, 0);
     this.total.textContent = all.toLocaleString("en-US");
-    this.words.textContent = all === 1 ? "microVM in this picture, for the lead agent" : "microVMs in this picture, one for each agent";
+    this.words.textContent = all === 1 ? "microVM in this picture" : "microVMs in this picture";
   }
   rank(key) { return this.tags[key].lead ? 0 : this.up.has(key) ? 1 : 2; }
 }
@@ -100,11 +100,25 @@ class Film {
     this.pen = this.canvas.getContext("2d", { alpha: false });
     this.frames = [];
     this.shown = -1;
+    this.still = null;              // the sharp picture, for when nothing moves
+  }
+  // Moving frames are light. Where the fleet comes to rest, a full Retina picture
+  // of the same moment takes over.
+  async rest(i) {
+    if (!this.stops?.includes(i)) return;
+    const img = new Image();
+    img.src = `/${this.dir}/still-${String(i * this.step + this.first).padStart(3, "0")}.avif?v=${PICTURES}`;
+    img.alt = ""; img.className = "still";
+    try { await img.decode(); } catch { return; }
+    if (this.shown !== i || this.still?.classList.contains("on")) return;
+    const old = this.still;
+    this.canvas.after(img); this.still = img;
+    requestAnimationFrame(() => { img.classList.add("on"); setTimeout(() => old?.remove(), 400); });
   }
   get(i) {
     return this.frames[i] ??= new Promise((done) => {
       const img = new Image();
-      img.src = `/${this.dir}/${String(i * this.step + this.first).padStart(3, "0")}.webp?v=${PICTURES}`;
+      img.src = `/${this.dir}/${String(i * this.step + this.first).padStart(3, "0")}.avif?v=${PICTURES}`;
       img.decode().then(() => { img.ok = true; done(img); }, () => done(img));
       (this.images ??= [])[i] = img;
     });
@@ -134,6 +148,7 @@ class Film {
     }
     this.pen.drawImage(img, 0, 0);
     this.shown = best;
+    this.still?.classList.remove("on");
     this.labels?.place(best);
   }
 }
@@ -142,7 +157,11 @@ class Film {
 const hero = document.querySelector(".hero");
 const pull = document.querySelector("#pull");
 const fleet = tall ? new Film(hero.querySelector(".stage"), "hero-m", 48, 2, 1) : new Film(hero.querySelector(".stage"), "hero", 96);
-fleet.labels = new Labels(fleet, tall ? "hero-m" : "hero", hero.querySelector(".tally"), tall ? 4 : 7, [hero.querySelector("h1"), hero.querySelector(".hero-row"), hero.querySelector(".stretch")]);
+fleet.labels = new Labels(fleet, tall ? "hero-m" : "hero", hero.querySelector(".tally"), tall ? 3 : 5, [hero.querySelector("h1"), hero.querySelector(".hero-row"), hero.querySelector(".stretch")]);
+// The fleet comes to rest where every box has finished parting.
+fleet.stops = tall ? [0, 8, 15, 20, 25, 30, 47] : [0, 17, 30, 41, 51, 60, 95];
+const stopAt = fleet.stops.map((i) => i / (fleet.count - 1));
+const nearest = (v) => stopAt.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
 let at = 0, speed = 0, to = 0, intro = 0, running = false, last = 0, touched = false;
 
 function show() {
@@ -171,7 +190,7 @@ function tick(now) {
   }
   show();
   if (intro || Math.abs(speed) > 0.002 || Math.abs(to - at) > 0.001) requestAnimationFrame(tick);
-  else { at = to; running = false; show(); }
+  else { at = to; running = false; show(); fleet.rest(fleet.shown); }
 }
 
 function run() {
@@ -185,26 +204,42 @@ pull.addEventListener("input", () => {
   pull.setAttribute("aria-valuetext", to < 0.04 ? "One agent" : to > 0.96 ? "A full fleet" : "Part of a fleet");
   if (calm) { at = to; fleet.get(Math.round(at * (fleet.count - 1))).then(show); } else run();
 });
+pull.addEventListener("change", () => {
+  to = nearest(pull.value / 100);
+  pull.value = to * 100;
+  if (calm) { at = to; fleet.get(Math.round(at * (fleet.count - 1))).then(() => { show(); fleet.rest(fleet.shown); }); } else run();
+});
+pull.addEventListener("keydown", (e) => {
+  const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+  if (!way) return;
+  e.preventDefault();
+  const i = stopAt.indexOf(nearest(to));
+  pull.value = stopAt[Math.min(stopAt.length - 1, Math.max(0, i + way))] * 100;
+  pull.dispatchEvent(new Event("input")); pull.dispatchEvent(new Event("change"));
+});
 if (calm) {
   at = to = 1;
-  fleet.load([fleet.count - 1]).then(show);
+  fleet.load([fleet.count - 1]).then(() => { show(); fleet.rest(fleet.shown); });
   show();
 } else {
   pull.value = 0;
   fleet.playable = () => { fleet.playable = null; if (touched) return; intro = performance.now(); run(); };
-  fleet.load().then(show);          // the exact frame, if a neighbour stood in for it
+  fleet.load().then(() => { show(); if (!running) fleet.rest(fleet.shown); });          // the exact frame, if a neighbour stood in for it
 }
 
 /* Thousands: scrolling grows the swarm, then lets it shrink back to one */
 const crowd = document.querySelector(".thousands");
 const swarm = new Film(crowd.querySelector(".stage"), "swarm", 48);
-swarm.labels = new Labels(swarm, "swarm", crowd.querySelector(".tally"), tall ? 4 : 7, [crowd.querySelector(".pin-copy"), crowd.querySelector(".tally")]);
-if (calm) swarm.get(47).then(() => swarm.draw(1));
+let settle;
+swarm.stops = [0, 47];
+swarm.labels = new Labels(swarm, "swarm", crowd.querySelector(".tally"), tall ? 3 : 6, [crowd.querySelector(".pin-copy"), crowd.querySelector(".tally")]);
+if (calm) swarm.get(47).then(() => { swarm.draw(1); swarm.rest(47); });
 else {
   const follow = () => {
     const box = crowd.getBoundingClientRect();
     const p = Math.min(1, Math.max(0, -box.top / (box.height - innerHeight)));
-    swarm.draw(p < 0.5 ? p / 0.5 : p < 0.62 ? 1 : 1 - (p - 0.62) / 0.36);
+    swarm.draw(p < 0.45 ? p / 0.45 : p < 0.66 ? 1 : 1 - (p - 0.66) / 0.32);
+    clearTimeout(settle); settle = setTimeout(() => swarm.rest(swarm.shown), 120);
   };
   new IntersectionObserver(([e], seen) => {
     if (!e.isIntersecting) return;
