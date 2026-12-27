@@ -1,6 +1,6 @@
 # Build context: images/
 FROM node:24-bookworm-slim AS node
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /opt/fluidbox
 COPY perplexity-runner/requirements.txt ./
